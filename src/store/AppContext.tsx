@@ -33,6 +33,7 @@ import {
 } from '../services/firestoreRepo';
 import {
   hideNativeSplash,
+  isNativePlatform,
   subscribeHardwareBack,
   subscribeNetworkStatus,
   syncNativeStatusBar,
@@ -609,6 +610,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginWithGoogle = useCallback(async () => {
     if (!auth || !googleProvider) return;
+    if (isNativePlatform()) {
+      setAuthError('Please sign in with email and password inside the Android app.');
+      return;
+    }
     setAuthBusy(true);
     setAuthError('');
     try {

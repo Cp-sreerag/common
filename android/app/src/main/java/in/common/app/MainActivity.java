@@ -25,7 +25,7 @@ public class MainActivity extends BridgeActivity {
         int bgColor = Color.parseColor("#F4F3EF");
         window.getDecorView().setBackgroundColor(bgColor);
 
-        // Crisp dark system bar icons on the light background
+        // Crisp dark system bar icons on light background
         WindowInsetsControllerCompat controller =
             WindowCompat.getInsetsController(window, window.getDecorView());
         if (controller != null) {
@@ -33,8 +33,8 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(true);
         }
 
-        // Pad the root content container by real system bars, camera cutout,
-        // gesture nav bar, and IME keyboard so the WebView never overlaps them.
+        // Single source of truth for system bars + keyboard height.
+        // Because AndroidManifest uses adjustNothing, this NEVER double-pads the keyboard.
         View rootView = findViewById(android.R.id.content);
         if (rootView != null) {
             rootView.setBackgroundColor(bgColor);
@@ -42,9 +42,10 @@ public class MainActivity extends BridgeActivity {
                 Insets bars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars()
                         | WindowInsetsCompat.Type.displayCutout()
-                        | WindowInsetsCompat.Type.ime()
                 );
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottom = Math.max(bars.bottom, ime.bottom);
+                view.setPadding(bars.left, bars.top, bars.right, bottom);
                 return WindowInsetsCompat.CONSUMED;
             });
             ViewCompat.requestApplyInsets(rootView);

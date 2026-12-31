@@ -8,6 +8,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { INDIAN_CITIES, INTEREST_CATEGORIES } from '../../data/constants';
+import { isNativePlatform } from '../../services/nativeBridge';
 import { useApp } from '../../store/AppContext';
 import { Modal } from '../common/Modal';
 
@@ -48,6 +49,7 @@ export const AuthModal: React.FC = () => {
     'Design',
   ]);
   const [localError, setLocalError] = useState('');
+  const isAndroidApp = isNativePlatform();
 
   if (!authModal) return null;
 
@@ -276,14 +278,16 @@ export const AuthModal: React.FC = () => {
               {authBusy ? 'Signing in…' : 'Sign in'}
             </button>
 
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={!isFirebaseConfigured || authBusy}
-              onClick={() => loginWithGoogle()}
-            >
-              Continue with Google
-            </button>
+            {!isAndroidApp && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={!isFirebaseConfigured || authBusy}
+                onClick={() => loginWithGoogle()}
+              >
+                Continue with Google
+              </button>
+            )}
 
             <div className="small muted" style={{ textAlign: 'center' }}>
               New to COMMON?{' '}
@@ -353,14 +357,16 @@ export const AuthModal: React.FC = () => {
               {authBusy ? 'Creating account…' : 'Continue to Step 2'}
             </button>
 
-            <button
-              type="button"
-              className="btn btn-outline"
-              disabled={!isFirebaseConfigured || authBusy}
-              onClick={() => loginWithGoogle()}
-            >
-              Sign up with Google
-            </button>
+            {!isAndroidApp && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={!isFirebaseConfigured || authBusy}
+                onClick={() => loginWithGoogle()}
+              >
+                Sign up with Google
+              </button>
+            )}
 
             <div className="small muted" style={{ textAlign: 'center' }}>
               Already have an account?{' '}

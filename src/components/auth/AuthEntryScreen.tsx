@@ -13,10 +13,18 @@ import {
   Users,
 } from 'lucide-react';
 import { INDIAN_CITIES, INTEREST_CATEGORIES } from '../../data/constants';
+import { isNativePlatform } from '../../services/nativeBridge';
 import { useApp } from '../../store/AppContext';
 import { BrandGlyph } from '../layout/TopBar';
 
 type EntryView = 'welcome' | 'login' | 'register' | 'onboarding' | 'forgot' | 'verify';
+
+const revealInput = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+  const el = e.currentTarget;
+  window.setTimeout(() => {
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, 250);
+};
 
 export const AuthEntryScreen: React.FC = () => {
   const {
@@ -52,6 +60,7 @@ export const AuthEntryScreen: React.FC = () => {
     'Design',
   ]);
   const [localError, setLocalError] = useState('');
+  const isAndroidApp = isNativePlatform();
 
   const displayError = localError || authError;
 
@@ -268,6 +277,7 @@ export const AuthEntryScreen: React.FC = () => {
                     autoComplete="email"
                     className="input"
                     value={email}
+                    onFocus={revealInput}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
                   />
@@ -294,6 +304,7 @@ export const AuthEntryScreen: React.FC = () => {
                       className="input"
                       style={{ paddingRight: 42 }}
                       value={password}
+                      onFocus={revealInput}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Your password"
                     />
@@ -323,14 +334,21 @@ export const AuthEntryScreen: React.FC = () => {
                   {authBusy ? 'Signing in…' : 'Sign in'}
                 </button>
 
-                <button
-                  type="button"
-                  className="btn btn-outline btn-lg"
-                  disabled={!isFirebaseConfigured || authBusy}
-                  onClick={() => loginWithGoogle()}
-                >
-                  Continue with Google
-                </button>
+                {isAndroidApp ? (
+                  <p className="small muted" style={{ textAlign: 'center', fontSize: 12 }}>
+                    Sign in with email &amp; password on the Android app (native Google Sign-In is
+                    coming in a future update).
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-lg"
+                    disabled={!isFirebaseConfigured || authBusy}
+                    onClick={() => loginWithGoogle()}
+                  >
+                    Continue with Google
+                  </button>
+                )}
 
                 <p className="small muted" style={{ textAlign: 'center', marginTop: 4 }}>
                   New to COMMON?{' '}
@@ -356,6 +374,7 @@ export const AuthEntryScreen: React.FC = () => {
                     className="input"
                     autoComplete="name"
                     value={fullName}
+                    onFocus={revealInput}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="e.g., Arjun Menon"
                   />
@@ -370,6 +389,7 @@ export const AuthEntryScreen: React.FC = () => {
                     autoComplete="email"
                     className="input"
                     value={email}
+                    onFocus={revealInput}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
                   />
@@ -386,6 +406,7 @@ export const AuthEntryScreen: React.FC = () => {
                       className="input"
                       style={{ paddingRight: 42 }}
                       value={password}
+                      onFocus={revealInput}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="At least 6 characters"
                     />
@@ -415,14 +436,21 @@ export const AuthEntryScreen: React.FC = () => {
                   {authBusy ? 'Creating account…' : 'Continue to Step 2'}
                 </button>
 
-                <button
-                  type="button"
-                  className="btn btn-outline btn-lg"
-                  disabled={!isFirebaseConfigured || authBusy}
-                  onClick={() => loginWithGoogle()}
-                >
-                  Sign up with Google
-                </button>
+                {isAndroidApp ? (
+                  <p className="small muted" style={{ textAlign: 'center', fontSize: 12 }}>
+                    Use email &amp; password to create your account in the Android app (native
+                    Google Sign-In is coming soon).
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-lg"
+                    disabled={!isFirebaseConfigured || authBusy}
+                    onClick={() => loginWithGoogle()}
+                  >
+                    Sign up with Google
+                  </button>
+                )}
 
                 <p className="small muted" style={{ textAlign: 'center', marginTop: 4 }}>
                   Already have an account?{' '}

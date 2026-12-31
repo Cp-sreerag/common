@@ -283,13 +283,14 @@
 @media (max-width: 480px) {
   .auth-entry-screen {
     justify-content: flex-start;
-    padding: max(20px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+    min-height: 100%;
+    padding: 16px 14px 28px;
+    overflow-y: auto;
   }
   .auth-entry-card {
     border-radius: 22px;
-    padding: 24px 18px 22px;
-    margin-top: auto;
-    margin-bottom: auto;
+    padding: 20px 18px 22px;
+    margin: 0;
   }
 }
 
