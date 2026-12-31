@@ -18,9 +18,7 @@ import { BrandGlyph } from '../layout/TopBar';
 
 type EntryView = 'welcome' | 'login' | 'register' | 'onboarding' | 'forgot' | 'verify';
 
-export const AuthEntryScreen: React.FC<{ onContinueAsGuest: () => void }> = ({
-  onContinueAsGuest,
-}) => {
+export const AuthEntryScreen: React.FC = () => {
   const {
     isFirebaseConfigured,
     firebaseUser,
@@ -207,14 +205,6 @@ export const AuthEntryScreen: React.FC<{ onContinueAsGuest: () => void }> = ({
               >
                 Sign in
               </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ width: '100%', color: 'var(--muted)' }}
-                onClick={onContinueAsGuest}
-              >
-                Explore as guest first
-              </button>
             </div>
           </div>
         )}
@@ -256,14 +246,6 @@ export const AuthEntryScreen: React.FC<{ onContinueAsGuest: () => void }> = ({
                     GitHub Secrets (<code>VITE_FIREBASE_*</code>) and rebuild. No fake login is
                     used.
                   </p>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    style={{ marginTop: 8 }}
-                    onClick={onContinueAsGuest}
-                  >
-                    Explore app as guest
-                  </button>
                 </div>
               </div>
             )}

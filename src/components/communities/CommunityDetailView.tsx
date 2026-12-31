@@ -30,7 +30,10 @@ type CommTab =
   | 'members'
   | 'admin';
 
-export const CommunityDetailView: React.FC<{ communityId?: string }> = ({ communityId }) => {
+export const CommunityDetailView: React.FC<{
+  communityId?: string;
+  readOnlyPreview?: boolean;
+}> = ({ communityId, readOnlyPreview = false }) => {
   const {
     state,
     isAuthenticated,
@@ -77,13 +80,15 @@ export const CommunityDetailView: React.FC<{ communityId?: string }> = ({ commun
 
   return (
     <section className="animate-in">
-      <button
-        className="btn btn-sm btn-ghost"
-        style={{ marginBottom: 12 }}
-        onClick={() => navigate('communities')}
-      >
-        <ArrowLeft size={15} /> All communities
-      </button>
+      {!readOnlyPreview && (
+        <button
+          className="btn btn-sm btn-ghost"
+          style={{ marginBottom: 12 }}
+          onClick={() => navigate('communities')}
+        >
+          <ArrowLeft size={15} /> All communities
+        </button>
+      )}
 
       <div className="community-hero">
         <MediaFrame

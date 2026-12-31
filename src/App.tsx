@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AuthEntryScreen } from './components/auth/AuthEntryScreen';
+import { AuthModal } from './components/auth/AuthModal';
 import { CommunitiesView } from './components/communities/CommunitiesView';
 import { CommunityDetailView } from './components/communities/CommunityDetailView';
 import { CreateHub } from './components/create/CreateHub';
@@ -7,11 +8,13 @@ import { DiscoverView } from './components/discover/DiscoverView';
 import { FeedView } from './components/feed/FeedView';
 import { InboxView } from './components/inbox/InboxView';
 import { AppShell } from './components/layout/AppShell';
+import { ShareModal } from './components/common/ShareModal';
+import { ToastHost } from './components/layout/ToastHost';
+import { BrandGlyph } from './components/layout/TopBar';
+import { ContentDetailModal } from './components/feed/ContentDetailModal';
 import { NotificationsView } from './components/notifications/NotificationsView';
 import { ProfileView } from './components/profile/ProfileView';
 import { AppProvider, useApp } from './store/AppContext';
-
-const GUEST_KEY = 'common_guest_exploring';
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -41,50 +44,96 @@ const RouterView: React.FC = () => {
 };
 
 const RootGate: React.FC = () => {
-  const { isAuthenticated, authLoading, firebaseUser } = useApp();
-  const [guestAccepted, setGuestAccepted] = useState<boolean>(() => {
-    try {
-      // Respect deep shared links (#/communities/...) while showing Welcome/Login on fresh launch
-      const hasDeepHash =
-        window.location.hash.length > 2 && window.location.hash !== '#/';
-      return hasDeepHash || sessionStorage.getItem(GUEST_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const { isAuthenticated, authLoading, firebaseUser, route, openAuthModal } = useApp();
 
   if (authLoading) {
     return (
       <div className="auth-entry-screen">
         <div className="auth-entry-brand">
+          <BrandGlyph size={40} />
           <span className="auth-entry-wordmark">COMMON</span>
         </div>
       </div>
     );
   }
 
-  // Show Login / Welcome screen FIRST when opening the app (Instagram/Reddit style),
-  // while keeping "Explore as guest first" one tap away.
-  if (!isAuthenticated && !guestAccepted && !firebaseUser) {
+  // Signed-in users get the full COMMON ecosystem.
+  if (isAuthenticated || firebaseUser) {
     return (
-      <AuthEntryScreen
-        onContinueAsGuest={() => {
-          try {
-            sessionStorage.setItem(GUEST_KEY, '1');
-          } catch {
-            // ignore
-          }
-          setGuestAccepted(true);
-        }}
-      />
+      <AppShell>
+        <RouterView />
+      </AppShell>
     );
   }
 
-  return (
-    <AppShell>
-      <RouterView />
-    </AppShell>
-  );
+  // Signed-out visitors opening a DIRECT shared link (#/communities/<id> or #/profile/<id>)
+  // can view ONLY that shared public page in read-only mode. Every action prompts sign-up/login.
+  const isDirectSharedView =
+    (route.path === 'community-detail' && Boolean(route.id)) ||
+    (route.path === 'user-profile' && Boolean(route.id));
+
+  if (isDirectSharedView) {
+    return (
+      <div className="app-shell">
+        <header className="topbar" style={{ justifyContent: 'space-between' }}>
+          <button
+            className="brand-mark"
+            onClick={() => openAuthModal('login', 'Sign in to explore all of COMMON.')}
+          >
+            <BrandGlyph size={28} />
+            <span>COMMON</span>
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              className="btn btn-sm btn-outline"
+              onClick={() => openAuthModal('login', 'Sign in to like, comment, join, or create.')}
+            >
+              Sign in
+            </button>
+            <button
+              className="btn btn-sm btn-accent"
+              onClick={() => openAuthModal('register', 'Create an account to participate on COMMON.')}
+            >
+              Join
+            </button>
+          </div>
+        </header>
+
+        <div
+          style={{
+            background: 'var(--secondary-soft)',
+            color: 'var(--ink)',
+            padding: '10px 16px',
+            fontSize: 13,
+            textAlign: 'center',
+            borderBottom: '1px solid var(--border)',
+          }}
+        >
+          Read-only preview of a shared link. <strong>Sign in or create an account</strong> to
+          like, comment, join, or publish.
+        </div>
+
+        <main
+          className="main-col"
+          style={{ maxWidth: 920, margin: '0 auto', padding: '22px 16px 48px', width: '100%' }}
+        >
+          {route.path === 'community-detail' ? (
+            <CommunityDetailView communityId={route.id} readOnlyPreview />
+          ) : (
+            <ProfileView userId={route.id} />
+          )}
+        </main>
+
+        <ContentDetailModal />
+        <ShareModal />
+        <AuthModal />
+        <ToastHost />
+      </div>
+    );
+  }
+
+  // Default entry for all signed-out visitors: Welcome / Create Account / Sign In.
+  return <AuthEntryScreen />;
 };
 
 export const App: React.FC = () => (
