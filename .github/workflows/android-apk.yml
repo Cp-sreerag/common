@@ -9,7 +9,7 @@ on:
 jobs:
   build-android-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -35,10 +35,21 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Accept Android SDK licenses & install API 37 platform
+      - name: Accept Android SDK licenses
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" || sdkmanager "platforms;android-37"
+
+      - name: Install Android 17 SDK API 37
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
+
+      - name: Verify Android SDK installation
+        run: |
+          sdkmanager --list_installed
+          test -d "$ANDROID_HOME/platforms/android-37.0" || \
+          test -d "$ANDROID_HOME/platforms/android-37"
 
       - name: Install npm dependencies
         run: npm ci
@@ -68,4 +79,5 @@ jobs:
         with:
           name: COMMON-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30
