@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">COMMON</string>
+    <string name="title_activity_main">COMMON</string>
+    <string name="package_name">in.common.app</string>
+    <string name="custom_url_scheme">in.common.app</string>
+</resources>
