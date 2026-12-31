@@ -15,8 +15,10 @@ export const isNativePlatform = (): boolean => {
 export async function syncNativeStatusBar(theme: 'light' | 'dark'): Promise<void> {
   if (!isNativePlatform()) return;
   try {
+    // In Capacitor StatusBar: Style.Dark = dark icons (for light backgrounds),
+    // Style.Light = light icons (for dark backgrounds).
     await StatusBar.setStyle({
-      style: theme === 'dark' ? Style.Dark : Style.Light,
+      style: theme === 'dark' ? Style.Light : Style.Dark,
     });
     await StatusBar.setBackgroundColor({
       color: theme === 'dark' ? '#111318' : '#F4F3EF',

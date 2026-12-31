@@ -535,15 +535,24 @@
 }
 
 @media (max-width: 480px) {
+  .topbar {
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 6px;
+  }
   .brand-wordmark {
     display: none;
   }
   .topbar-search-input {
     height: 36px;
     font-size: 13px;
-    padding: 0 12px 0 36px;
+    padding: 0 10px 0 34px;
   }
   .topbar-search-icon {
-    left: 12px;
+    left: 10px;
+  }
+  .topbar-actions .icon-btn {
+    width: 32px;
+    height: 32px;
   }
 }

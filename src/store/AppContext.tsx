@@ -189,13 +189,13 @@ interface AppContextValue {
   clearAuthError: () => void;
   requireAuth: (reason: string, action: () => void) => void;
   loginWithEmail: (email: string, password: string) => Promise<void>;
-  registerStage1: (fullName: string, email: string, password: string) => Promise<void>;
+  registerStage1: (fullName: string, email: string, password: string) => Promise<boolean>;
   completeOnboardingStage2: (payload: {
     username?: string;
     city: string;
     bio: string;
     interests: string[];
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   loginWithGoogle: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<boolean>;
   resendVerificationEmail: () => Promise<void>;
@@ -493,8 +493,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const registerStage1 = useCallback(
-    async (fullName: string, email: string, password: string) => {
-      if (!auth) return;
+    async (fullName: string, email: string, password: string): Promise<boolean> => {
+      if (!auth) return false;
       setAuthBusy(true);
       setAuthError('');
       try {
@@ -531,8 +531,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           users: [stub, ...prev.users.filter((u) => u.id !== cred.user.uid)],
         }));
         setAuthModal('onboarding');
+        return true;
       } catch (err: unknown) {
         setAuthError(mapAuthError((err as { code?: string })?.code || ''));
+        return false;
       } finally {
         setAuthBusy(false);
       }
@@ -541,8 +543,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const completeOnboardingStage2 = useCallback(
-    async (payload: { username?: string; city: string; bio: string; interests: string[] }) => {
-      if (!firebaseUser) return;
+    async (payload: {
+      username?: string;
+      city: string;
+      bio: string;
+      interests: string[];
+    }): Promise<boolean> => {
+      if (!firebaseUser) return false;
       setAuthBusy(true);
       setAuthError('');
       try {
@@ -589,8 +596,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           closeAuthModal();
           showToast('Profile complete — welcome to COMMON!');
         }
+        return true;
       } catch (err: unknown) {
         setAuthError(mapAuthError((err as { code?: string })?.code || ''));
+        return false;
       } finally {
         setAuthBusy(false);
       }
