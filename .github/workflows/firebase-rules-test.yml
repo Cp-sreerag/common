@@ -1,0 +1,50 @@
+name: Firebase Security Rules Tests
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "firestore.rules"
+      - "storage.rules"
+      - "firebase.json"
+      - "tests/**"
+      - ".github/workflows/firebase-rules-test.yml"
+  pull_request:
+    paths:
+      - "firestore.rules"
+      - "storage.rules"
+      - "firebase.json"
+      - "tests/**"
+  workflow_dispatch:
+
+jobs:
+  emulator-rules-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Java 21 (required by Firebase Emulator Suite)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run static & model regression tests
+        run: node --test tests/security-model.test.mjs
+
+      - name: Install Firebase CLI & Emulator test deps
+        run: |
+          npm install -g firebase-tools
+          npm --prefix tests/emulator install --no-audit --no-fund
+
+      - name: Run real Firestore & Storage Emulator rules tests
+        run: |
+          firebase emulators:exec --project demo-common --only firestore,storage "npm --prefix tests/emulator test"
