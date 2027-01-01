@@ -14,6 +14,7 @@ import {
   formatRelativeTime,
   getOrCreateDirectConversation,
   markConversationRead,
+  markMessageReadBy,
   respondToMessageRequest,
   searchUsersGlobal,
   sendMessage,
@@ -49,7 +50,10 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
   const [msgLimit, setMsgLimit] = useState(40);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [actingRequest, setActingRequest] = useState(false);
+  const [messagesError, setMessagesError] = useState('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const endRef = React.useRef<HTMLDivElement | null>(null);
 
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [peopleQuery, setPeopleQuery] = useState('');
@@ -87,14 +91,37 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
   const isBlocked = otherId ? blockedUserIds.includes(otherId) : false;
   const isIncomingRequest =
     activeConv?.status === 'pending' && activeConv.initiatorId !== currentUser?.id;
+  const isOutgoingPending =
+    activeConv?.status === 'pending' && activeConv.initiatorId === currentUser?.id;
+  const hasSentInitialRequest =
+    isOutgoingPending && (Boolean(activeConv?.requestMessageSent) || messages.length > 0);
+  const isDeclined = activeConv?.status === 'declined';
 
   useEffect(() => {
     if (!selectedId || !currentUser) {
       setMessages([]);
+      setMessagesError('');
       return;
     }
+    setMessagesError('');
     markConversationRead(selectedId, currentUser.id).catch(() => undefined);
-    const unsub = subscribeMessages(selectedId, msgLimit, setMessages);
+    const unsub = subscribeMessages(
+      selectedId,
+      msgLimit,
+      (list) => {
+        setMessages(list);
+        // Append-only read receipts for peer messages
+        list
+          .filter((m) => m.senderId !== currentUser.id && !(m.readBy || []).includes(currentUser.id))
+          .forEach((m) => {
+            markMessageReadBy(selectedId, m.id, currentUser.id).catch(() => undefined);
+          });
+        window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 60);
+      },
+      (err) => {
+        setMessagesError((err as Error)?.message || 'Could not load messages (check permissions).');
+      }
+    );
     return () => unsub();
   }, [selectedId, msgLimit, currentUser?.id]);
 
@@ -327,7 +354,7 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                 )}
               </div>
 
-              {isIncomingRequest && (
+              {isIncomingRequest && currentUser && (
                 <div
                   style={{
                     padding: '12px 16px',
@@ -345,15 +372,35 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       className="btn btn-sm btn-accent"
-                      onClick={() => respondToMessageRequest(activeConv.id, 'accepted')}
+                      disabled={actingRequest}
+                      onClick={async () => {
+                        setActingRequest(true);
+                        try {
+                          await respondToMessageRequest(activeConv.id, currentUser, 'accepted');
+                          showToast('Message request accepted', 'success');
+                        } catch (err) {
+                          showToast((err as Error)?.message || 'Could not accept request.', 'error');
+                        } finally {
+                          setActingRequest(false);
+                        }
+                      }}
                     >
                       <Check size={14} /> Accept
                     </button>
                     <button
                       className="btn btn-sm btn-outline"
+                      disabled={actingRequest}
                       onClick={async () => {
-                        await respondToMessageRequest(activeConv.id, 'declined');
-                        setSelectedId('');
+                        setActingRequest(true);
+                        try {
+                          await respondToMessageRequest(activeConv.id, currentUser, 'declined');
+                          showToast('Message request declined');
+                          setSelectedId('');
+                        } catch (err) {
+                          showToast((err as Error)?.message || 'Could not decline request.', 'error');
+                        } finally {
+                          setActingRequest(false);
+                        }
                       }}
                     >
                       <X size={14} /> Decline
@@ -362,7 +409,18 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                 </div>
               )}
 
+              {isOutgoingPending && (
+                <div className="status-banner status-banner--info" style={{ justifyContent: 'flex-start' }}>
+                  {hasSentInitialRequest
+                    ? `Message request sent — waiting for ${otherUser?.name || 'this member'} to accept before you can send more messages.`
+                    : `Send one introduction message. You can chat freely once ${otherUser?.name || 'this member'} accepts.`}
+                </div>
+              )}
+
               <div className="inbox-messages">
+                {messagesError && (
+                  <div role="alert" className="auth-error-banner">{messagesError}</div>
+                )}
                 {messages.length >= msgLimit && (
                   <button
                     className="btn btn-sm btn-ghost"
@@ -406,6 +464,7 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                     );
                   })
                 )}
+                <div ref={endRef} />
               </div>
 
               {uploadPct !== null && (
@@ -414,7 +473,7 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                 </div>
               )}
 
-              {!isBlocked && !isIncomingRequest ? (
+              {!isBlocked && !isIncomingRequest && !isDeclined && !hasSentInitialRequest ? (
                 <form className="inbox-composer" onSubmit={handleSend}>
                   <label className="icon-btn" title="Send image" style={{ cursor: 'pointer', flexShrink: 0 }}>
                     <ImageIcon size={17} />
@@ -429,7 +488,7 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                     className="input"
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
-                    placeholder="Type a message…"
+                    placeholder={isOutgoingPending ? 'Write your initial message request…' : 'Type a message…'}
                     maxLength={3000}
                   />
                   <button type="submit" className="btn btn-primary" disabled={sending || !draft.trim()}>
@@ -438,7 +497,13 @@ export const MessagesView: React.FC<{ activeConversationId?: string }> = ({
                 </form>
               ) : (
                 <div className="small muted" style={{ padding: 14, textAlign: 'center', borderTop: '1px solid var(--border)' }}>
-                  {isBlocked ? 'You have blocked this user.' : 'Accept the request above to reply.'}
+                  {isBlocked
+                    ? 'You have blocked this user.'
+                    : isDeclined
+                    ? 'This message request was declined.'
+                    : hasSentInitialRequest
+                    ? 'Initial message request sent. You can send more messages once accepted.'
+                    : 'Accept the request above to reply.'}
                 </div>
               )}
             </>

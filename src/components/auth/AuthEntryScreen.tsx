@@ -56,6 +56,13 @@ export const AuthEntryScreen: React.FC = () => {
 
   const isAndroid = isNativePlatform();
   const displayError = localError || authError;
+  const errorBannerRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (displayError) {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [displayError]);
 
   const go = (next: EntryView) => {
     setLocalError('');
@@ -64,19 +71,28 @@ export const AuthEntryScreen: React.FC = () => {
     setView(next);
   };
 
-  const checkUsername = async (raw: string) => {
+  const checkTimerRef = React.useRef<number | null>(null);
+  const checkSeqRef = React.useRef(0);
+
+  const checkUsername = (raw: string) => {
+    if (checkTimerRef.current) window.clearTimeout(checkTimerRef.current);
     const clean = normalizeUsername(raw);
     if (clean.length < 3 || !isFirebaseConfigured) {
       setUsernameStatus('idle');
       return;
     }
+    const seq = ++checkSeqRef.current;
     setUsernameStatus('checking');
-    try {
-      const ok = await isUsernameAvailable(clean, firebaseUser?.uid);
-      setUsernameStatus(ok ? 'ok' : 'taken');
-    } catch {
-      setUsernameStatus('idle');
-    }
+    checkTimerRef.current = window.setTimeout(async () => {
+      try {
+        const ok = await isUsernameAvailable(clean, firebaseUser?.uid);
+        if (seq === checkSeqRef.current) {
+          setUsernameStatus(ok ? 'ok' : 'taken');
+        }
+      } catch {
+        if (seq === checkSeqRef.current) setUsernameStatus('idle');
+      }
+    }, 320);
   };
 
   const toggleInterest = (cat: string) => {
@@ -353,7 +369,11 @@ export const AuthEntryScreen: React.FC = () => {
               </div>
             )}
 
-            {displayError && <div role="alert" className="auth-error-banner">{displayError}</div>}
+            {displayError && (
+              <div ref={errorBannerRef} role="alert" className="auth-error-banner">
+                {displayError}
+              </div>
+            )}
 
             {view === 'login' && (
               <form onSubmit={handleLogin} className="auth-entry-form">
@@ -462,9 +482,27 @@ export const AuthEntryScreen: React.FC = () => {
                       }}
                       placeholder="your_handle"
                     />
-                    {usernameStatus === 'checking' && <span className="field-hint">Checking…</span>}
-                    {usernameStatus === 'ok' && <span className="field-hint" style={{ color: 'var(--positive)' }}>Available</span>}
-                    {usernameStatus === 'taken' && <span className="field-error">Taken</span>}
+                    <span
+                      className="field-hint"
+                      style={{
+                        minHeight: 16,
+                        lineHeight: '16px',
+                        color:
+                          usernameStatus === 'ok'
+                            ? 'var(--positive)'
+                            : usernameStatus === 'taken'
+                            ? 'var(--danger)'
+                            : undefined,
+                      }}
+                    >
+                      {usernameStatus === 'checking'
+                        ? 'Checking…'
+                        : usernameStatus === 'ok'
+                        ? 'Available'
+                        : usernameStatus === 'taken'
+                        ? 'Taken'
+                        : ''}
+                    </span>
                   </div>
                   <div className="field">
                     <label className="field-label" htmlFor="rg-city">City</label>

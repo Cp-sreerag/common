@@ -1,8 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  EmailAuthProvider,
   createUserWithEmailAndPassword,
   deleteUser,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -172,7 +175,7 @@ interface AppContextValue {
   refreshFirebaseUser: () => Promise<void>;
   changePassword: (newPassword: string) => Promise<boolean>;
   logout: () => Promise<void>;
-  deleteAccount: () => Promise<void>;
+  deleteAccount: (password?: string) => Promise<void>;
   updateCurrentProfile: (patch: Partial<UserProfile>) => Promise<void>;
 
   // Live relationships & caches
@@ -638,20 +641,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Signed out');
   }, [resetSessionState, showToast]);
 
-  const deleteAccount = useCallback(async () => {
-    if (!firebaseUser || !currentUser) return;
-    try {
-      await deleteUserAccountRecords(currentUser.id, currentUser.usernameLower);
-      await deleteUser(firebaseUser);
-      resetSessionState();
-      setRoute({ path: 'home' });
-      window.location.hash = '#/';
-      showToast('Account deleted permanently');
-    } catch (err) {
-      showToast(mapAuthError((err as { code?: string })?.code || ''), 'error');
-      throw err;
-    }
-  }, [firebaseUser, currentUser, resetSessionState, showToast]);
+  const deleteAccount = useCallback(
+    async (password?: string) => {
+      if (!firebaseUser || !currentUser) return;
+      try {
+        // Step 1: ALWAYS re-authenticate FIRST before deleting ANY data.
+        // Prevents wiping Firestore profile/username if Auth rejects deleteUser
+        // with auth/requires-recent-login.
+        const providerId = firebaseUser.providerData[0]?.providerId || 'password';
+        if (providerId === 'google.com') {
+          if (isNativePlatform()) {
+            throw new Error(
+              'Please sign out and sign back in, or delete your Google-linked account from the web app.'
+            );
+          }
+          if (!googleProvider) throw new Error('Google sign-in is not configured.');
+          await reauthenticateWithPopup(firebaseUser, googleProvider);
+        } else {
+          if (!firebaseUser.email || !password) {
+            throw new Error('Please enter your current password to confirm account deletion.');
+          }
+          const credential = EmailAuthProvider.credential(firebaseUser.email, password);
+          await reauthenticateWithCredential(firebaseUser, credential);
+        }
+
+        // Step 2: Confirm fresh ID token is valid before starting deletions.
+        await firebaseUser.getIdToken(true);
+
+        // Step 3: Delete owner identity docs while Auth context is still active.
+        // (For full recursive deletion of posts/messages/Storage, see functions/deleteMyAccount.)
+        await deleteUserAccountRecords(currentUser.id, currentUser.usernameLower);
+
+        // Step 4: Delete Firebase Auth user immediately with fresh credential.
+        await deleteUser(firebaseUser);
+
+        resetSessionState();
+        setRoute({ path: 'home' });
+        window.location.hash = '#/';
+        showToast('Account deleted permanently');
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        const msg = code ? mapAuthError(code) : (err as Error)?.message || 'Account deletion failed.';
+        showToast(msg, 'error');
+        throw err;
+      }
+    },
+    [firebaseUser, currentUser, resetSessionState, showToast]
+  );
 
   const updateCurrentProfile = useCallback(
     async (patch: Partial<UserProfile>) => {

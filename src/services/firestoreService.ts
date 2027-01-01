@@ -293,27 +293,45 @@ export async function getFollowingIds(uid: string): Promise<string[]> {
 export async function toggleFollowUser(
   follower: UserProfile,
   targetUserId: string,
-  currentlyFollowing: boolean
-): Promise<void> {
+  _currentlyFollowing?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
-  const ref = doc(firestore, 'follows', `${follower.id}_${targetUserId}`);
-  const batch = writeBatch(firestore);
-  if (currentlyFollowing) {
-    batch.delete(ref);
-    batch.update(doc(firestore, 'users', follower.id), { followingCount: increment(-1) });
-    batch.update(doc(firestore, 'users', targetUserId), { followerCount: increment(-1) });
-  } else {
-    batch.set(ref, {
-      followerId: follower.id,
-      followingId: targetUserId,
-      createdAtMs: Date.now(),
-    });
-    batch.update(doc(firestore, 'users', follower.id), { followingCount: increment(1) });
-    batch.update(doc(firestore, 'users', targetUserId), { followerCount: increment(1) });
-  }
-  await batch.commit();
+  if (follower.id === targetUserId) throw new Error('You cannot follow yourself.');
+  const followRef = doc(firestore, 'follows', `${follower.id}_${targetUserId}`);
+  const followerRef = doc(firestore, 'users', follower.id);
+  const targetRef = doc(firestore, 'users', targetUserId);
+  const evRef = doc(firestore, 'analytics_events', `${follower.id}_follow_${targetUserId}`);
 
-  if (!currentlyFollowing) {
+  const nowFollowing = await runTransaction(firestore, async (tx) => {
+    const [fSnap, evSnap] = await Promise.all([tx.get(followRef), tx.get(evRef)]);
+    const now = Date.now();
+    if (fSnap.exists()) {
+      tx.delete(followRef);
+      tx.update(followerRef, { followingCount: increment(-1), updatedAtMs: now });
+      tx.update(targetRef, { followerCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      tx.set(followRef, {
+        followerId: follower.id,
+        followingId: targetUserId,
+        createdAtMs: now,
+      });
+      tx.update(followerRef, { followingCount: increment(1), updatedAtMs: now });
+      tx.update(targetRef, { followerCount: increment(1), updatedAtMs: now });
+      if (!evSnap.exists()) {
+        tx.set(evRef, {
+          ownerId: targetUserId,
+          actorId: follower.id,
+          kind: 'follow',
+          targetId: targetUserId,
+          createdAtMs: now,
+        });
+      }
+      return true;
+    }
+  });
+
+  if (nowFollowing) {
     createNotification({
       recipientId: targetUserId,
       actorId: follower.id,
@@ -323,13 +341,8 @@ export async function toggleFollowUser(
       targetRoute: 'user-profile',
       targetId: follower.id,
     }).catch(() => undefined);
-    recordAnalyticsEvent({
-      ownerId: targetUserId,
-      actorId: follower.id,
-      kind: 'follow',
-      targetId: targetUserId,
-    }).catch(() => undefined);
   }
+  return nowFollowing;
 }
 
 // =============================================================================
@@ -381,8 +394,9 @@ export async function createPost(
     createdAtMs: now,
     updatedAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'posts'), docData);
+  const postRef = doc(collection(firestore, 'posts'));
   const batch = writeBatch(firestore);
+  batch.set(postRef, docData);
   batch.update(doc(firestore, 'users', payload.authorId), {
     postsCount: increment(1),
     contributionsCount: increment(1),
@@ -394,16 +408,26 @@ export async function createPost(
       updatedAtMs: now,
     });
   }
-  await batch.commit().catch(() => undefined);
-  return { id: ref.id, ...docData };
+  await batch.commit();
+  return { id: postRef.id, ...docData };
 }
 
 export async function deletePost(post: PostItem): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'posts', post.id));
-  await updateDoc(doc(firestore, 'users', post.authorId), {
+  const now = Date.now();
+  const batch = writeBatch(firestore);
+  batch.delete(doc(firestore, 'posts', post.id));
+  batch.update(doc(firestore, 'users', post.authorId), {
     postsCount: increment(-1),
-  }).catch(() => undefined);
+    updatedAtMs: now,
+  });
+  if (post.communityId) {
+    batch.update(doc(firestore, 'communities', post.communityId), {
+      postsCount: increment(-1),
+      updatedAtMs: now,
+    });
+  }
+  await batch.commit();
 }
 
 export async function getUserReactionIds(uid: string): Promise<string[]> {
@@ -423,28 +447,49 @@ export async function toggleReaction(
   targetCollection: 'posts' | 'projects' | 'challenge_submissions' | 'comments',
   targetId: string,
   ownerId: string,
-  currentlyLiked: boolean
-): Promise<void> {
+  _currentlyLiked?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const reactRef = doc(firestore, 'reactions', `${actor.id}_${targetId}`);
   const targetRef = doc(firestore, targetCollection, targetId);
-  const batch = writeBatch(firestore);
-  if (currentlyLiked) {
-    batch.delete(reactRef);
-    batch.update(targetRef, { likesCount: increment(-1) });
-  } else {
-    batch.set(reactRef, { userId: actor.id, targetId, targetCollection, createdAtMs: Date.now() });
-    batch.update(targetRef, { likesCount: increment(1) });
-  }
-  await batch.commit();
+  const evRef =
+    ownerId && ownerId !== actor.id
+      ? doc(firestore, 'analytics_events', `${actor.id}_post_like_${targetId}`)
+      : null;
 
-  if (!currentlyLiked && ownerId && ownerId !== actor.id) {
-    recordAnalyticsEvent({
-      ownerId,
-      actorId: actor.id,
-      kind: 'post_like',
-      targetId,
-    }).catch(() => undefined);
+  const nowLiked = await runTransaction(firestore, async (tx) => {
+    const [rSnap, evSnap] = await Promise.all([
+      tx.get(reactRef),
+      evRef ? tx.get(evRef) : Promise.resolve(null),
+    ]);
+    const now = Date.now();
+    if (rSnap.exists()) {
+      tx.delete(reactRef);
+      tx.update(targetRef, {
+        likesCount: increment(-1),
+        ...(targetCollection !== 'comments' ? { updatedAtMs: now } : {}),
+      });
+      return false;
+    } else {
+      tx.set(reactRef, { userId: actor.id, targetId, targetCollection, createdAtMs: now });
+      tx.update(targetRef, {
+        likesCount: increment(1),
+        ...(targetCollection !== 'comments' ? { updatedAtMs: now } : {}),
+      });
+      if (evRef && evSnap && !evSnap.exists()) {
+        tx.set(evRef, {
+          ownerId,
+          actorId: actor.id,
+          kind: 'post_like',
+          targetId,
+          createdAtMs: now,
+        });
+      }
+      return true;
+    }
+  });
+
+  if (nowLiked && ownerId && ownerId !== actor.id) {
     createNotification({
       recipientId: ownerId,
       actorId: actor.id,
@@ -455,35 +500,48 @@ export async function toggleReaction(
       targetId,
     }).catch(() => undefined);
   }
+  return nowLiked;
 }
 
 export async function toggleBookmark(
   uid: string,
   postId: string,
   ownerId: string,
-  currentlySaved: boolean
-): Promise<void> {
+  _currentlySaved?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const bmRef = doc(firestore, 'bookmarks', `${uid}_${postId}`);
   const postRef = doc(firestore, 'posts', postId);
-  const batch = writeBatch(firestore);
-  if (currentlySaved) {
-    batch.delete(bmRef);
-    batch.update(postRef, { savesCount: increment(-1) });
-  } else {
-    batch.set(bmRef, { userId: uid, targetId: postId, createdAtMs: Date.now() });
-    batch.update(postRef, { savesCount: increment(1) });
-  }
-  await batch.commit();
+  const evRef =
+    ownerId && ownerId !== uid
+      ? doc(firestore, 'analytics_events', `${uid}_post_save_${postId}`)
+      : null;
 
-  if (!currentlySaved && ownerId && ownerId !== uid) {
-    recordAnalyticsEvent({
-      ownerId,
-      actorId: uid,
-      kind: 'post_save',
-      targetId: postId,
-    }).catch(() => undefined);
-  }
+  return runTransaction(firestore, async (tx) => {
+    const [bSnap, evSnap] = await Promise.all([
+      tx.get(bmRef),
+      evRef ? tx.get(evRef) : Promise.resolve(null),
+    ]);
+    const now = Date.now();
+    if (bSnap.exists()) {
+      tx.delete(bmRef);
+      tx.update(postRef, { savesCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      tx.set(bmRef, { userId: uid, targetId: postId, createdAtMs: now });
+      tx.update(postRef, { savesCount: increment(1), updatedAtMs: now });
+      if (evRef && evSnap && !evSnap.exists()) {
+        tx.set(evRef, {
+          ownerId,
+          actorId: uid,
+          kind: 'post_save',
+          targetId: postId,
+          createdAtMs: now,
+        });
+      }
+      return true;
+    }
+  });
 }
 
 export function subscribeComments(
@@ -514,6 +572,7 @@ export async function addComment(
 ): Promise<CommentItem> {
   const firestore = requireDb();
   const now = Date.now();
+  const commentRef = doc(collection(firestore, 'comments'));
   const data = {
     targetType: payload.targetType,
     targetId: payload.targetId,
@@ -523,7 +582,6 @@ export async function addComment(
     likesCount: 0,
     createdAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'comments'), data);
 
   const coll =
     payload.targetType === 'post'
@@ -533,11 +591,27 @@ export async function addComment(
       : payload.targetType === 'challenge_submission'
       ? 'challenge_submissions'
       : null;
+
+  const batch = writeBatch(firestore);
+  batch.set(commentRef, data);
   if (coll) {
-    await updateDoc(doc(firestore, coll, payload.targetId), {
+    batch.update(doc(firestore, coll, payload.targetId), {
       commentsCount: increment(1),
-    }).catch(() => undefined);
+      updatedAtMs: now,
+    });
   }
+  if (payload.targetOwnerId && payload.targetOwnerId !== actor.id) {
+    const evRef = doc(firestore, 'analytics_events', `${actor.id}_post_comment_${commentRef.id}`);
+    batch.set(evRef, {
+      ownerId: payload.targetOwnerId,
+      actorId: actor.id,
+      kind: 'post_comment',
+      targetId: payload.targetId,
+      sourceDocId: commentRef.id,
+      createdAtMs: now,
+    });
+  }
+  await batch.commit();
 
   if (payload.targetOwnerId && payload.targetOwnerId !== actor.id) {
     createNotification({
@@ -549,32 +623,50 @@ export async function addComment(
       targetRoute: 'home',
       targetId: payload.targetId,
     }).catch(() => undefined);
-    recordAnalyticsEvent({
-      ownerId: payload.targetOwnerId,
-      actorId: actor.id,
-      kind: 'post_comment',
-      targetId: payload.targetId,
-    }).catch(() => undefined);
   }
-  return { id: ref.id, ...data };
+  return { id: commentRef.id, ...data };
 }
 
 export async function deleteComment(comment: CommentItem): Promise<void> {
   const firestore = requireDb();
-  await deleteDoc(doc(firestore, 'comments', comment.id));
+  const batch = writeBatch(firestore);
+  batch.delete(doc(firestore, 'comments', comment.id));
   if (comment.targetType === 'post') {
-    await updateDoc(doc(firestore, 'posts', comment.targetId), {
+    batch.update(doc(firestore, 'posts', comment.targetId), {
       commentsCount: increment(-1),
-    }).catch(() => undefined);
+      updatedAtMs: Date.now(),
+    });
+  } else if (comment.targetType === 'project') {
+    batch.update(doc(firestore, 'projects', comment.targetId), {
+      commentsCount: increment(-1),
+      updatedAtMs: Date.now(),
+    });
+  } else if (comment.targetType === 'challenge_submission') {
+    batch.update(doc(firestore, 'challenge_submissions', comment.targetId), {
+      commentsCount: increment(-1),
+      updatedAtMs: Date.now(),
+    });
   }
+  await batch.commit();
 }
 
 export async function incrementPostShare(postId: string, ownerId: string, actorId: string): Promise<void> {
-  if (!db) return;
-  await updateDoc(doc(db, 'posts', postId), { sharesCount: increment(1) }).catch(() => undefined);
-  if (ownerId && ownerId !== actorId) {
-    recordAnalyticsEvent({ ownerId, actorId, kind: 'post_share', targetId: postId }).catch(() => undefined);
-  }
+  if (!db || !ownerId || !actorId || ownerId === actorId) return;
+  const evRef = doc(db, 'analytics_events', `${actorId}_post_share_${postId}`);
+  const postRef = doc(db, 'posts', postId);
+  await runTransaction(db, async (tx) => {
+    const evSnap = await tx.get(evRef);
+    if (evSnap.exists()) return;
+    const now = Date.now();
+    tx.set(evRef, {
+      ownerId,
+      actorId,
+      kind: 'post_share',
+      targetId: postId,
+      createdAtMs: now,
+    });
+    tx.update(postRef, { sharesCount: increment(1), updatedAtMs: now });
+  }).catch(() => undefined);
 }
 
 // =============================================================================
@@ -643,38 +735,45 @@ export async function createCommunity(
     createdAtMs: now,
     updatedAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'communities'), data);
-  await setDoc(doc(firestore, 'community_members', `${ref.id}_${creator.id}`), {
-    communityId: ref.id,
+  const commRef = doc(collection(firestore, 'communities'));
+  const batch = writeBatch(firestore);
+  batch.set(commRef, data);
+  batch.set(doc(firestore, 'community_members', `${commRef.id}_${creator.id}`), {
+    communityId: commRef.id,
     userId: creator.id,
     role: 'admin',
     joinedAtMs: now,
   });
-  return { id: ref.id, ...data };
+  await batch.commit();
+  return { id: commRef.id, ...data };
 }
 
 export async function toggleCommunityMembership(
   communityId: string,
   uid: string,
-  currentlyJoined: boolean
-): Promise<void> {
+  _currentlyJoined?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const memRef = doc(firestore, 'community_members', `${communityId}_${uid}`);
   const commRef = doc(firestore, 'communities', communityId);
-  const batch = writeBatch(firestore);
-  if (currentlyJoined) {
-    batch.delete(memRef);
-    batch.update(commRef, { memberCount: increment(-1), updatedAtMs: Date.now() });
-  } else {
-    batch.set(memRef, {
-      communityId,
-      userId: uid,
-      role: 'member',
-      joinedAtMs: Date.now(),
-    });
-    batch.update(commRef, { memberCount: increment(1), updatedAtMs: Date.now() });
-  }
-  await batch.commit();
+  return runTransaction(firestore, async (tx) => {
+    const snap = await tx.get(memRef);
+    const now = Date.now();
+    if (snap.exists()) {
+      tx.delete(memRef);
+      tx.update(commRef, { memberCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      tx.set(memRef, {
+        communityId,
+        userId: uid,
+        role: 'member',
+        joinedAtMs: now,
+      });
+      tx.update(commRef, { memberCount: increment(1), updatedAtMs: now });
+      return true;
+    }
+  });
 }
 
 export async function listCommunityMembers(communityId: string): Promise<CommunityMember[]> {
@@ -758,32 +857,39 @@ export async function createProject(
     createdAtMs: now,
     updatedAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'projects'), data);
-  await setDoc(doc(firestore, 'project_members', `${ref.id}_${creator.id}`), {
-    projectId: ref.id,
+  const projRef = doc(collection(firestore, 'projects'));
+  const batch = writeBatch(firestore);
+  batch.set(projRef, data);
+  batch.set(doc(firestore, 'project_members', `${projRef.id}_${creator.id}`), {
+    projectId: projRef.id,
     userId: creator.id,
     joinedAtMs: now,
   });
-  return { id: ref.id, ...data };
+  await batch.commit();
+  return { id: projRef.id, ...data };
 }
 
 export async function toggleProjectMembership(
   projectId: string,
   uid: string,
-  currentlyJoined: boolean
-): Promise<void> {
+  _currentlyJoined?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const memRef = doc(firestore, 'project_members', `${projectId}_${uid}`);
   const projRef = doc(firestore, 'projects', projectId);
-  const batch = writeBatch(firestore);
-  if (currentlyJoined) {
-    batch.delete(memRef);
-    batch.update(projRef, { contributorCount: increment(-1), updatedAtMs: Date.now() });
-  } else {
-    batch.set(memRef, { projectId, userId: uid, joinedAtMs: Date.now() });
-    batch.update(projRef, { contributorCount: increment(1), updatedAtMs: Date.now() });
-  }
-  await batch.commit();
+  return runTransaction(firestore, async (tx) => {
+    const snap = await tx.get(memRef);
+    const now = Date.now();
+    if (snap.exists()) {
+      tx.delete(memRef);
+      tx.update(projRef, { contributorCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      tx.set(memRef, { projectId, userId: uid, joinedAtMs: now });
+      tx.update(projRef, { contributorCount: increment(1), updatedAtMs: now });
+      return true;
+    }
+  });
 }
 
 export async function addProjectUpdate(
@@ -832,33 +938,45 @@ export async function createEvent(
     createdAtMs: now,
     updatedAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'events'), data);
-  await setDoc(doc(firestore, 'event_registrations', `${ref.id}_${organizer.id}`), {
-    eventId: ref.id,
+  const evRef = doc(collection(firestore, 'events'));
+  const batch = writeBatch(firestore);
+  batch.set(evRef, data);
+  batch.set(doc(firestore, 'event_registrations', `${evRef.id}_${organizer.id}`), {
+    eventId: evRef.id,
     userId: organizer.id,
     status: 'registered',
     createdAtMs: now,
   });
-  return { id: ref.id, ...data };
+  await batch.commit();
+  return { id: evRef.id, ...data };
 }
 
 export async function toggleEventRegistration(
   eventId: string,
   uid: string,
-  currentlyRegistered: boolean
-): Promise<void> {
+  _currentlyRegistered?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const regRef = doc(firestore, 'event_registrations', `${eventId}_${uid}`);
   const evRef = doc(firestore, 'events', eventId);
-  const batch = writeBatch(firestore);
-  if (currentlyRegistered) {
-    batch.delete(regRef);
-    batch.update(evRef, { participantCount: increment(-1), updatedAtMs: Date.now() });
-  } else {
-    batch.set(regRef, { eventId, userId: uid, status: 'registered', createdAtMs: Date.now() });
-    batch.update(evRef, { participantCount: increment(1), updatedAtMs: Date.now() });
-  }
-  await batch.commit();
+  return runTransaction(firestore, async (tx) => {
+    const [regSnap, evSnap] = await Promise.all([tx.get(regRef), tx.get(evRef)]);
+    if (!evSnap.exists()) throw new Error('Event not found.');
+    const now = Date.now();
+    if (regSnap.exists()) {
+      tx.delete(regRef);
+      tx.update(evRef, { participantCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      const ev = evSnap.data() as EventItem;
+      if (typeof ev.capacity === 'number' && (ev.participantCount || 0) >= ev.capacity) {
+        throw new Error('This event is at full capacity.');
+      }
+      tx.set(regRef, { eventId, userId: uid, status: 'registered', createdAtMs: now });
+      tx.update(evRef, { participantCount: increment(1), updatedAtMs: now });
+      return true;
+    }
+  });
 }
 
 // =============================================================================
@@ -905,32 +1023,39 @@ export async function createChallenge(
     createdAtMs: now,
     updatedAtMs: now,
   };
-  const ref = await addDoc(collection(firestore, 'challenges'), data);
-  await setDoc(doc(firestore, 'challenge_participants', `${ref.id}_${organizer.id}`), {
-    challengeId: ref.id,
+  const chRef = doc(collection(firestore, 'challenges'));
+  const batch = writeBatch(firestore);
+  batch.set(chRef, data);
+  batch.set(doc(firestore, 'challenge_participants', `${chRef.id}_${organizer.id}`), {
+    challengeId: chRef.id,
     userId: organizer.id,
     joinedAtMs: now,
   });
-  return { id: ref.id, ...data };
+  await batch.commit();
+  return { id: chRef.id, ...data };
 }
 
 export async function toggleChallengeParticipation(
   challengeId: string,
   uid: string,
-  currentlyJoined: boolean
-): Promise<void> {
+  _currentlyJoined?: boolean
+): Promise<boolean> {
   const firestore = requireDb();
   const partRef = doc(firestore, 'challenge_participants', `${challengeId}_${uid}`);
   const chRef = doc(firestore, 'challenges', challengeId);
-  const batch = writeBatch(firestore);
-  if (currentlyJoined) {
-    batch.delete(partRef);
-    batch.update(chRef, { participantsCount: increment(-1), updatedAtMs: Date.now() });
-  } else {
-    batch.set(partRef, { challengeId, userId: uid, joinedAtMs: Date.now() });
-    batch.update(chRef, { participantsCount: increment(1), updatedAtMs: Date.now() });
-  }
-  await batch.commit();
+  return runTransaction(firestore, async (tx) => {
+    const snap = await tx.get(partRef);
+    const now = Date.now();
+    if (snap.exists()) {
+      tx.delete(partRef);
+      tx.update(chRef, { participantsCount: increment(-1), updatedAtMs: now });
+      return false;
+    } else {
+      tx.set(partRef, { challengeId, userId: uid, joinedAtMs: now });
+      tx.update(chRef, { participantsCount: increment(1), updatedAtMs: now });
+      return true;
+    }
+  });
 }
 
 export function subscribeChallengeSubmissions(
@@ -955,12 +1080,15 @@ export async function submitChallengeEntry(
   const firestore = requireDb();
   const now = Date.now();
   const data = { ...payload, likesCount: 0, commentsCount: 0, createdAtMs: now };
-  const ref = await addDoc(collection(firestore, 'challenge_submissions'), data);
-  await updateDoc(doc(firestore, 'challenges', payload.challengeId), {
+  const subRef = doc(collection(firestore, 'challenge_submissions'));
+  const batch = writeBatch(firestore);
+  batch.set(subRef, data);
+  batch.update(doc(firestore, 'challenges', payload.challengeId), {
     submissionsCount: increment(1),
     updatedAtMs: now,
-  }).catch(() => undefined);
-  return { id: ref.id, ...data };
+  });
+  await batch.commit();
+  return { id: subRef.id, ...data };
 }
 
 // =============================================================================
@@ -968,7 +1096,7 @@ export async function submitChallengeEntry(
 // =============================================================================
 
 export function buildConversationId(uidA: string, uidB: string): string {
-  return [uidA, uidB].sort().join('__');
+  return uidA < uidB ? `${uidA}__${uidB}` : `${uidB}__${uidA}`;
 }
 
 export function subscribeConversations(
@@ -992,52 +1120,126 @@ export function subscribeConversations(
   );
 }
 
+/**
+ * Transactional, race-free direct conversation lookup / creation.
+ * - Canonical sorted participantIds & deterministic document ID (no duplicates).
+ * - Mutual-follow required to auto-accept (one-way follow NEVER bypasses request).
+ * - Checks recipient's `privacy.allowMessageRequests` from Firestore inside tx.
+ * - Checks bidirectional blocks inside tx.
+ */
 export async function getOrCreateDirectConversation(
   initiator: UserProfile,
   recipientId: string,
-  initiatorFollowsRecipient: boolean,
+  _initiatorFollowsRecipient?: boolean,
   contextLabel?: string
 ): Promise<Conversation> {
   const firestore = requireDb();
-  const convId = buildConversationId(initiator.id, recipientId);
-  const convRef = doc(firestore, 'conversations', convId);
-  const existing = await getDoc(convRef);
-  if (existing.exists()) {
-    return { id: existing.id, ...existing.data() } as Conversation;
+  if (!recipientId || initiator.id === recipientId) {
+    throw new Error('Cannot start a conversation with yourself.');
   }
-  const now = Date.now();
-  const data: Omit<Conversation, 'id'> = {
-    participantIds: [initiator.id, recipientId].sort(),
-    initiatorId: initiator.id,
-    status: initiatorFollowsRecipient ? 'accepted' : 'pending',
-    contextType: 'direct',
-    contextLabel: contextLabel || '',
-    lastMessageText: '',
-    lastMessageAtMs: now,
-    unreadBy: { [initiator.id]: 0, [recipientId]: 0 },
-    readAtBy: { [initiator.id]: now, [recipientId]: 0 },
-    createdAtMs: now,
-    updatedAtMs: now,
-  };
-  await setDoc(convRef, data);
-  return { id: convId, ...data };
+
+  const participants = initiator.id < recipientId
+    ? [initiator.id, recipientId]
+    : [recipientId, initiator.id];
+  const convId = `${participants[0]}__${participants[1]}`;
+  const convRef = doc(firestore, 'conversations', convId);
+  const recipientRef = doc(firestore, 'users', recipientId);
+  const initFollowsRef = doc(firestore, 'follows', `${initiator.id}_${recipientId}`);
+  const recFollowsRef = doc(firestore, 'follows', `${recipientId}_${initiator.id}`);
+  const blockABRef = doc(firestore, 'blocks', `${initiator.id}_${recipientId}`);
+  const blockBARef = doc(firestore, 'blocks', `${recipientId}_${initiator.id}`);
+
+  return runTransaction(firestore, async (tx) => {
+    const [existing, recSnap, initFollowSnap, recFollowSnap, blockAB, blockBA] = await Promise.all([
+      tx.get(convRef),
+      tx.get(recipientRef),
+      tx.get(initFollowsRef),
+      tx.get(recFollowsRef),
+      tx.get(blockABRef),
+      tx.get(blockBARef),
+    ]);
+
+    if (existing.exists()) {
+      return { id: existing.id, ...existing.data() } as Conversation;
+    }
+
+    if (blockAB.exists() || blockBA.exists()) {
+      throw new Error('Messaging is unavailable between these accounts.');
+    }
+
+    if (!recSnap.exists()) {
+      throw new Error('Recipient profile not found.');
+    }
+
+    const recProfile = recSnap.data() as Partial<UserProfile>;
+    const isMutualFollow = initFollowSnap.exists() && recFollowSnap.exists();
+
+    if (!isMutualFollow && recProfile.privacy?.allowMessageRequests === false) {
+      throw new Error('This member is not accepting message requests right now.');
+    }
+
+    const now = Date.now();
+    const data: Omit<Conversation, 'id'> = {
+      participantIds: participants,
+      initiatorId: initiator.id,
+      status: isMutualFollow ? 'accepted' : 'pending',
+      requestMessageSent: false,
+      contextType: 'direct',
+      contextLabel: contextLabel || '',
+      lastMessageText: '',
+      lastMessageAtMs: now,
+      unreadBy: { [participants[0]]: 0, [participants[1]]: 0 },
+      readAtBy: { [initiator.id]: now, [recipientId]: 0 },
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    tx.set(convRef, data);
+    return { id: convId, ...data };
+  });
 }
 
 export async function respondToMessageRequest(
   conversationId: string,
+  responder: UserProfile,
   decision: 'accepted' | 'declined'
 ): Promise<void> {
   const firestore = requireDb();
-  await updateDoc(doc(firestore, 'conversations', conversationId), {
-    status: decision,
-    updatedAtMs: Date.now(),
+  const convRef = doc(firestore, 'conversations', conversationId);
+  const initiatorId = await runTransaction(firestore, async (tx) => {
+    const snap = await tx.get(convRef);
+    if (!snap.exists()) throw new Error('Message request not found.');
+    const data = snap.data() as Conversation;
+    if (!data.participantIds.includes(responder.id)) {
+      throw new Error('You are not a participant in this request.');
+    }
+    if (data.initiatorId === responder.id) {
+      throw new Error('You cannot accept or decline your own request.');
+    }
+    if (data.status !== 'pending') {
+      throw new Error(`This request has already been ${data.status}.`);
+    }
+    tx.update(convRef, { status: decision, updatedAtMs: Date.now() });
+    return data.initiatorId;
   });
+
+  if (decision === 'accepted' && initiatorId && initiatorId !== responder.id) {
+    createNotification({
+      recipientId: initiatorId,
+      actorId: responder.id,
+      kind: 'message',
+      title: `${responder.name} accepted your message request`,
+      body: `@${responder.username} · You can now chat in real time.`,
+      targetRoute: 'messages',
+      targetId: conversationId,
+    }).catch(() => undefined);
+  }
 }
 
 export function subscribeMessages(
   conversationId: string,
   pageLimit: number,
-  onChange: (items: MessageItem[]) => void
+  onChange: (items: MessageItem[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const firestore = requireDb();
   const q = query(
@@ -1045,9 +1247,13 @@ export function subscribeMessages(
     orderBy('createdAtMs', 'asc'),
     limit(pageLimit)
   );
-  return onSnapshot(q, (snap) => {
-    onChange(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MessageItem)));
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      onChange(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MessageItem)));
+    },
+    (err) => onError?.(err)
+  );
 }
 
 export async function sendMessage(
@@ -1056,52 +1262,118 @@ export async function sendMessage(
   payload: { text: string; imageUrl?: string }
 ): Promise<void> {
   const firestore = requireDb();
-  const recipientId = conversation.participantIds.find((id) => id !== sender.id);
-  const now = Date.now();
-  const msgData = {
-    conversationId: conversation.id,
-    senderId: sender.id,
-    text: payload.text.trim(),
-    ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
-    createdAtMs: now,
-    readBy: [sender.id],
-  };
-  await addDoc(collection(firestore, 'conversations', conversation.id, 'messages'), msgData);
-
-  const preview = payload.text.trim() || 'Shared an image';
-  const updateData: Record<string, unknown> = {
-    lastMessageText: preview.slice(0, 140),
-    lastMessageSenderId: sender.id,
-    lastMessageAtMs: now,
-    updatedAtMs: now,
-    [`readAtBy.${sender.id}`]: now,
-  };
-  if (recipientId) {
-    updateData[`unreadBy.${recipientId}`] = increment(1);
+  const trimmed = payload.text.trim();
+  if (!trimmed && !payload.imageUrl) {
+    throw new Error('Cannot send an empty message.');
   }
-  await updateDoc(doc(firestore, 'conversations', conversation.id), updateData);
 
-  if (recipientId) {
-    createNotification({
-      recipientId,
-      actorId: sender.id,
-      kind: conversation.status === 'pending' ? 'message_request' : 'message',
-      title:
-        conversation.status === 'pending'
-          ? `Message request from ${sender.name}`
-          : `New message from ${sender.name}`,
-      body: preview.slice(0, 100),
-      targetRoute: 'messages',
-      targetId: conversation.id,
-    }).catch(() => undefined);
-  }
+  const convRef = doc(firestore, 'conversations', conversation.id);
+  const { recipientId, wasPending, preview } = await runTransaction(firestore, async (tx) => {
+    const convSnap = await tx.get(convRef);
+    if (!convSnap.exists()) throw new Error('Conversation not found.');
+    const fresh = convSnap.data() as Conversation;
+
+    if (!fresh.participantIds.includes(sender.id)) {
+      throw new Error('You are not a participant in this conversation.');
+    }
+    if (fresh.status === 'declined') {
+      throw new Error('This message request was declined.');
+    }
+
+    const peerId = fresh.participantIds.find((id) => id !== sender.id);
+    if (!peerId) throw new Error('Conversation recipient not found.');
+
+    const [blockAB, blockBA] = await Promise.all([
+      tx.get(doc(firestore, 'blocks', `${sender.id}_${peerId}`)),
+      tx.get(doc(firestore, 'blocks', `${peerId}_${sender.id}`)),
+    ]);
+    if (blockAB.exists() || blockBA.exists()) {
+      throw new Error('Messaging is unavailable between these accounts.');
+    }
+
+    const isPending = fresh.status === 'pending';
+    let msgRef;
+    if (isPending) {
+      if (sender.id !== fresh.initiatorId) {
+        throw new Error('Accept the message request before replying.');
+      }
+      msgRef = doc(firestore, 'conversations', conversation.id, 'messages', 'initial_request');
+      const initSnap = await tx.get(msgRef);
+      if (fresh.requestMessageSent || initSnap.exists()) {
+        throw new Error(
+          'You already sent your initial message request. Wait for acceptance before sending more messages.'
+        );
+      }
+    } else {
+      msgRef = doc(collection(firestore, 'conversations', conversation.id, 'messages'));
+    }
+
+    const now = Math.max(Date.now(), fresh.lastMessageAtMs || 0);
+    const prevReadAt = fresh.readAtBy?.[sender.id] || 0;
+    const msgData = {
+      conversationId: conversation.id,
+      senderId: sender.id,
+      text: trimmed,
+      ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+      createdAtMs: now,
+      readBy: [sender.id],
+    };
+    const msgPreview = (trimmed || 'Shared an image').slice(0, 140);
+
+    tx.set(msgRef, msgData);
+    tx.update(convRef, {
+      lastMessageText: msgPreview,
+      lastMessageId: msgRef.id,
+      lastMessageSenderId: sender.id,
+      lastMessageAtMs: now,
+      updatedAtMs: now,
+      [`unreadBy.${peerId}`]: increment(1),
+      [`readAtBy.${sender.id}`]: Math.max(now, prevReadAt),
+      ...(isPending ? { requestMessageSent: true } : {}),
+    });
+
+    return { recipientId: peerId, wasPending: isPending, preview: msgPreview };
+  });
+
+  createNotification({
+    recipientId,
+    actorId: sender.id,
+    kind: wasPending ? 'message_request' : 'message',
+    title: wasPending
+      ? `Message request from ${sender.name}`
+      : `New message from ${sender.name}`,
+    body: preview.slice(0, 100),
+    targetRoute: 'messages',
+    targetId: conversation.id,
+  }).catch(() => undefined);
 }
 
 export async function markConversationRead(conversationId: string, uid: string): Promise<void> {
   if (!db) return;
-  await updateDoc(doc(db, 'conversations', conversationId), {
-    [`unreadBy.${uid}`]: 0,
-    [`readAtBy.${uid}`]: Date.now(),
+  const convRef = doc(db, 'conversations', conversationId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(convRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as Conversation;
+    if (!data.participantIds.includes(uid)) return;
+    const prevReadAt = data.readAtBy?.[uid] || 0;
+    const nextReadAt = Math.max(Date.now(), prevReadAt);
+    tx.update(convRef, {
+      [`unreadBy.${uid}`]: 0,
+      [`readAtBy.${uid}`]: nextReadAt,
+      updatedAtMs: nextReadAt,
+    });
+  }).catch(() => undefined);
+}
+
+export async function markMessageReadBy(
+  conversationId: string,
+  messageId: string,
+  uid: string
+): Promise<void> {
+  if (!db) return;
+  await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+    readBy: arrayUnion(uid),
   }).catch(() => undefined);
 }
 
@@ -1171,20 +1443,29 @@ export async function recordAnalyticsEvent(payload: {
   targetId: string;
 }): Promise<void> {
   if (!db || !payload.ownerId || !payload.actorId || payload.ownerId === payload.actorId) return;
-  await addDoc(collection(db, 'analytics_events'), {
-    ...payload,
-    createdAtMs: Date.now(),
-  });
-  if (payload.kind === 'post_view') {
-    await updateDoc(doc(db, 'posts', payload.targetId), { viewsCount: increment(1) }).catch(
-      () => undefined
-    );
-  }
-  if (payload.kind === 'profile_view') {
-    await updateDoc(doc(db, 'users', payload.targetId), { profileViewsCount: increment(1) }).catch(
-      () => undefined
-    );
-  }
+  const evId = `${payload.actorId}_${payload.kind}_${payload.targetId}`;
+  const evRef = doc(db, 'analytics_events', evId);
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(evRef);
+    if (snap.exists()) return; // Deduplicated: already recorded for this actor + target
+    const now = Date.now();
+    tx.set(evRef, {
+      ...payload,
+      createdAtMs: now,
+    });
+    if (payload.kind === 'post_view') {
+      tx.update(doc(db!, 'posts', payload.targetId), {
+        viewsCount: increment(1),
+        updatedAtMs: now,
+      });
+    } else if (payload.kind === 'profile_view') {
+      tx.update(doc(db!, 'users', payload.targetId), {
+        profileViewsCount: increment(1),
+        updatedAtMs: now,
+      });
+    }
+  }).catch(() => undefined);
 }
 
 export async function fetchCreatorAnalyticsEvents(

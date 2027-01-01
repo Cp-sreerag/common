@@ -1,8 +1,11 @@
 rules_version = '2';
 
 // =============================================================================
-// COMMON — Firebase Storage Security Rules
-// Enforce authentication, ownership path matching, MIME allow-lists, and size limits.
+// COMMON — Hardened Firebase Storage Security Rules
+//
+// Enforces auth, ownership, MIME allow-list, size caps, participant-only
+// read/write access on private conversation media, AND blocks uploads into
+// declined/blocked conversations or extra uploads during a pending request.
 // =============================================================================
 
 service firebase.storage {
@@ -24,6 +27,15 @@ service firebase.storage {
       return request.resource.contentType.matches('video/(mp4|webm|quicktime)');
     }
 
+    function convData(conversationId) {
+      return firestore.get(/databases/(default)/documents/conversations/$(conversationId)).data;
+    }
+
+    function isMutuallyBlocked(uidA, uidB) {
+      return firestore.exists(/databases/(default)/documents/blocks/$(uidA + '_' + uidB))
+        || firestore.exists(/databases/(default)/documents/blocks/$(uidB + '_' + uidA));
+    }
+
     // Profile avatars: max 5 MB image, owner-write only
     match /avatars/{userId}/{fileName} {
       allow read: if true;
@@ -41,10 +53,32 @@ service firebase.storage {
       allow delete: if isOwner(userId);
     }
 
-    // Conversation images: auth-only read, owner-write max 10 MB image
+    // Conversation images: STRICT participant-only read, sender-only write,
+    // no uploads if declined, mutually blocked, or pending request already sent.
+    // NOTE: Download URLs from getDownloadURL() contain capability tokens; for
+    // strict short-lived signed access, serve chat media via a Blaze Cloud Function.
     match /messages/{conversationId}/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow write: if isOwner(userId) && isImage() && request.resource.size <= 10 * 1024 * 1024;
+      allow read: if isSignedIn()
+        && request.auth.uid in convData(conversationId).participantIds;
+
+      allow write: if isOwner(userId)
+        && request.auth.uid in convData(conversationId).participantIds
+        && convData(conversationId).status != 'declined'
+        && !isMutuallyBlocked(
+          convData(conversationId).participantIds[0],
+          convData(conversationId).participantIds[1]
+        )
+        && (
+          convData(conversationId).status == 'accepted'
+          || (
+            convData(conversationId).status == 'pending'
+            && request.auth.uid == convData(conversationId).initiatorId
+            && convData(conversationId).get('requestMessageSent', false) == false
+          )
+        )
+        && isImage()
+        && request.resource.size <= 10 * 1024 * 1024;
+
       allow delete: if isOwner(userId);
     }
 

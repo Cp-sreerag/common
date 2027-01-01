@@ -269,8 +269,10 @@ export interface Conversation {
   contextType?: 'direct' | 'project' | 'event' | 'community';
   contextLabel?: string;
   lastMessageText: string;
+  lastMessageId?: string;
   lastMessageSenderId?: string;
   lastMessageAtMs: number;
+  requestMessageSent?: boolean;
   unreadBy: Record<string, number>;
   readAtBy: Record<string, number>;
   createdAtMs: number;
@@ -328,6 +330,7 @@ export interface AnalyticsEvent {
   actorId: string; // Viewer/actor (used for genuine unique-view counting)
   kind: AnalyticsEventKind;
   targetId: string; // postId or profileId
+  sourceDocId?: string; // e.g. commentId for action-bound post_comment events
   createdAtMs: number;
 }
 

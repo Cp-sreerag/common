@@ -123,6 +123,8 @@ export const CommunityDetailView: React.FC<{
           ...mems.map((m) => m.userId),
         ]);
       }
+    } catch {
+      setCommunity(null);
     } finally {
       setLoading(false);
     }

@@ -1,14 +1,36 @@
 rules_version = '2';
 
 // =============================================================================
-// COMMON — Production Cloud Firestore Security Rules
-// Strict least-privilege: zero unauthenticated private access, immutable roles,
-// participant-only messaging, unique usernames, owner-only analytics, and
-// moderator-only safety report queue.
+// COMMON — Hardened Spark-Compatible Cloud Firestore Security Rules
+//
+// Enforces:
+//  1. Deterministic conversation IDs (canonical sorted uidA__uidB) — no dupes
+//  2. Exactly 1 initial message (`messages/initial_request`) while pending
+//  3. Mutual-follow requirement for auto-accepted conversations (no 1-way bypass)
+//  4. Backend enforcement of `privacy.allowMessageRequests`
+//  5. Strict conversation metadata permissions (sender identity, own unread/readAt,
+//     coupled to actual message doc via getAfter)
+//  6. Bidirectional block enforcement across conv create, conv update, & messages
+//  7. Append-only read receipts (`readBy`) on messages
+//  8. Interaction-coupled counter deltas via exists()/existsAfter()/getAfter()
+//     for follows, reactions, bookmarks, community/project/event/challenge joins,
+//     and deduplicated analytics events (views, shares, likes, saves, comments)
+//  9. Owner update branches cannot arbitrarily overwrite counters
+// 10. Default-deny everywhere else
+//
+// NOTE (Spark Plan Limitation):
+//   Firestore Rules cannot enforce rate limits against Sybil accounts, nor can
+//   they perform recursive deletion. For full server-side trust, deploy the
+//   opt-in Blaze-plan Cloud Functions package in `functions/` (see
+//   `docs/CLOUD_FUNCTIONS_AND_DELETION.md`).
 // =============================================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Core Auth & Identity Helpers
+    // -------------------------------------------------------------------------
 
     function isSignedIn() {
       return request.auth != null;
@@ -39,27 +61,164 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/blocks/$(blockerId + '_' + blockedId));
     }
 
-    // Platform moderators (managed strictly in Firebase Console / Admin SDK)
+    function isMutuallyBlocked(uidA, uidB) {
+      return isBlocked(uidA, uidB) || isBlocked(uidB, uidA);
+    }
+
+    function otherParticipant(participants) {
+      return participants[0] == request.auth.uid ? participants[1] : participants[0];
+    }
+
+    function hasMutualFollow(uidA, uidB) {
+      return exists(/databases/$(database)/documents/follows/$(uidA + '_' + uidB))
+        && exists(/databases/$(database)/documents/follows/$(uidB + '_' + uidA));
+    }
+
+    function allowsMessageRequests(userId) {
+      let target = get(/databases/$(database)/documents/users/$(userId)).data;
+      return !('privacy' in target) || target.privacy.get('allowMessageRequests', true) == true;
+    }
+
+    function affectedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function fieldChanged(field) {
+      return field in affectedKeys();
+    }
+
+    function fieldUnchanged(field) {
+      return !fieldChanged(field);
+    }
+
+    // Strict delta of +1 or -1 (never arbitrary jumps or negative values)
+    function isDeltaOne(field) {
+      let oldVal = resource.data.get(field, 0);
+      let newVal = request.resource.data.get(field, 0);
+      return !fieldChanged(field)
+        || (newVal is int && newVal >= 0 && (newVal == oldVal + 1 || newVal == oldVal - 1));
+    }
+
+    // Returns signed delta (+1, -1, 0) for integer field changes
+    function fieldDelta(field) {
+      return request.resource.data.get(field, 0) - resource.data.get(field, 0);
+    }
+
+    // Checks that a deterministic doc transitions created (+1) or deleted (-1)
+    // in the same atomic transaction/batch as the counter update.
+    function matchesDocTransition(path, delta) {
+      return (delta == 1 && !exists(path) && existsAfter(path))
+        || (delta == -1 && exists(path) && !existsAfter(path));
+    }
+
+    function matchesReactionDelta(targetId, targetCollection) {
+      let reactPath = /databases/$(database)/documents/reactions/$(request.auth.uid + '_' + targetId);
+      let d = fieldDelta('likesCount');
+      return !fieldChanged('likesCount')
+        || (
+          request.resource.data.get('likesCount', 0) is int
+          && request.resource.data.get('likesCount', 0) >= 0
+          && (
+            (d == 1 && !exists(reactPath) && existsAfter(reactPath) && getAfter(reactPath).data.targetCollection == targetCollection)
+            || (d == -1 && exists(reactPath) && !existsAfter(reactPath) && get(reactPath).data.targetCollection == targetCollection)
+          )
+        );
+    }
+
+    function matchesBookmarkDelta(postId) {
+      let bmPath = /databases/$(database)/documents/bookmarks/$(request.auth.uid + '_' + postId);
+      let d = fieldDelta('savesCount');
+      return !fieldChanged('savesCount')
+        || (
+          request.resource.data.get('savesCount', 0) is int
+          && request.resource.data.get('savesCount', 0) >= 0
+          && matchesDocTransition(bmPath, d)
+        );
+    }
+
+    function matchesDeterministicEventDelta(field, kind, targetId) {
+      let evPath = /databases/$(database)/documents/analytics_events/$(request.auth.uid + '_' + kind + '_' + targetId);
+      let d = fieldDelta(field);
+      return !fieldChanged(field)
+        || (
+          request.resource.data.get(field, 0) is int
+          && request.resource.data.get(field, 0) >= 0
+          && d == 1
+          && !exists(evPath)
+          && existsAfter(evPath)
+        );
+    }
+
+    function onlyOwnMapKeyChanged(newMap, oldMap, key) {
+      return newMap is map && oldMap is map && newMap.diff(oldMap).affectedKeys().hasOnly([key]);
+    }
+
+    function isRecentTimestamp(ts) {
+      return ts is int
+        && ts >= request.time.toMillis() - 300000
+        && ts <= request.time.toMillis() + 300000;
+    }
+
+    // -------------------------------------------------------------------------
+    // Platform Moderators (managed strictly in Firebase Console / Admin SDK)
+    // -------------------------------------------------------------------------
+
     match /admins/{adminId} {
       allow read: if isOwner(adminId);
       allow write: if false;
     }
 
-    // Public identity profiles — NO emails, passwords, or private contact fields.
-    // Users cannot self-assign `isModerator`.
+    // -------------------------------------------------------------------------
+    // Public Identity Profiles (NO emails, passwords, or private fields)
+    // -------------------------------------------------------------------------
+
     match /users/{userId} {
       allow read: if isSignedIn()
         || resource.data.privacy.profileVisibility == 'public';
+
       allow create: if isOwner(userId)
         && isValidText(request.resource.data.name, 2, 80)
         && isValidText(request.resource.data.username, 3, 30)
         && isValidText(request.resource.data.commonId, 6, 20)
-        && request.resource.data.get('isModerator', false) == false;
-      allow update: if isOwner(userId)
-        && request.resource.data.get('isModerator', false) == resource.data.get('isModerator', false)
-        && request.resource.data.commonId == resource.data.commonId
-        || (isSignedIn() && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['followerCount', 'followingCount', 'profileViewsCount', 'updatedAtMs']));
+        && request.resource.data.get('isModerator', false) == false
+        && request.resource.data.get('followerCount', 0) == 0
+        && request.resource.data.get('followingCount', 0) == 0
+        && request.resource.data.get('postsCount', 0) == 0
+        && request.resource.data.get('contributionsCount', 0) == 0
+        && request.resource.data.get('profileViewsCount', 0) == 0;
+
+      allow update: if isSignedIn() && (
+        // Branch 1: Owner editing own profile fields (cannot inflate peer/view counters or roles)
+        (
+          isOwner(userId)
+          && request.resource.data.get('isModerator', false) == resource.data.get('isModerator', false)
+          && request.resource.data.commonId == resource.data.commonId
+          && request.resource.data.get('commonIdLower', '') == resource.data.get('commonIdLower', '')
+          && fieldUnchanged('followerCount')
+          && fieldUnchanged('profileViewsCount')
+          && isDeltaOne('followingCount')
+          && isDeltaOne('postsCount')
+          && isDeltaOne('contributionsCount')
+        )
+        // Branch 2: Another user following/unfollowing this profile (coupled to follows doc!)
+        || (
+          !isOwner(userId)
+          && affectedKeys().hasOnly(['followerCount', 'updatedAtMs'])
+          && request.resource.data.get('followerCount', 0) is int
+          && request.resource.data.get('followerCount', 0) >= 0
+          && matchesDocTransition(
+            /databases/$(database)/documents/follows/$(request.auth.uid + '_' + userId),
+            fieldDelta('followerCount')
+          )
+        )
+        // Branch 3: Another user recording a unique profile view (coupled to analytics_events doc!)
+        || (
+          !isOwner(userId)
+          && affectedKeys().hasOnly(['profileViewsCount', 'updatedAtMs'])
+          && matchesDeterministicEventDelta('profileViewsCount', 'profile_view', userId)
+        )
+      );
+
       allow delete: if isOwner(userId);
     }
 
@@ -83,45 +242,105 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isSignedIn()
         && request.resource.data.followerId == request.auth.uid
+        && request.resource.data.followingId is string
         && request.resource.data.followingId != request.auth.uid
-        && followId == request.auth.uid + '_' + request.resource.data.followingId;
+        && followId == request.auth.uid + '_' + request.resource.data.followingId
+        && !isMutuallyBlocked(request.auth.uid, request.resource.data.followingId);
       allow delete: if isSignedIn() && resource.data.followerId == request.auth.uid;
       allow update: if false;
     }
 
-    // Activity feed posts (readable by signed-in users; direct reads allowed for public links)
+    // -------------------------------------------------------------------------
+    // Activity Feed Posts
+    // -------------------------------------------------------------------------
+
     match /posts/{postId} {
       allow read: if true;
+
       allow create: if isSignedIn()
         && request.resource.data.authorId == request.auth.uid
-        && isValidText(request.resource.data.caption, 1, 5000);
-      allow update: if isSignedIn()
-        && (
-          resource.data.authorId == request.auth.uid
-          || isModerator()
-          || (resource.data.communityId != null && isCommunityAdminOrMod(resource.data.communityId))
-          || request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'updatedAtMs'])
-        );
-      allow delete: if isSignedIn()
-        && (
-          resource.data.authorId == request.auth.uid
-          || isModerator()
-          || (resource.data.communityId != null && isCommunityAdminOrMod(resource.data.communityId))
-        );
+        && isValidText(request.resource.data.caption, 1, 5000)
+        && request.resource.data.get('likesCount', 0) == 0
+        && request.resource.data.get('commentsCount', 0) == 0
+        && request.resource.data.get('savesCount', 0) == 0
+        && request.resource.data.get('sharesCount', 0) == 0
+        && request.resource.data.get('viewsCount', 0) == 0;
+
+      allow update: if isSignedIn() && (
+        // Owner or moderator editing content (cannot alter counters freely or reassign author)
+        (
+          (
+            resource.data.authorId == request.auth.uid
+            || isModerator()
+            || (resource.data.communityId != null && isCommunityAdminOrMod(resource.data.communityId))
+          )
+          && request.resource.data.authorId == resource.data.authorId
+          && fieldUnchanged('likesCount')
+          && fieldUnchanged('commentsCount')
+          && fieldUnchanged('savesCount')
+          && fieldUnchanged('sharesCount')
+          && fieldUnchanged('viewsCount')
+        )
+        // Reaction delta (coupled to deterministic `reactions` doc)
+        || (
+          affectedKeys().hasOnly(['likesCount', 'updatedAtMs'])
+          && matchesReactionDelta(postId, 'posts')
+        )
+        // Bookmark delta (coupled to deterministic `bookmarks` doc)
+        || (
+          affectedKeys().hasOnly(['savesCount', 'updatedAtMs'])
+          && matchesBookmarkDelta(postId)
+        )
+        // Deduplicated view delta (coupled to deterministic `analytics_events` doc)
+        || (
+          resource.data.authorId != request.auth.uid
+          && affectedKeys().hasOnly(['viewsCount', 'updatedAtMs'])
+          && matchesDeterministicEventDelta('viewsCount', 'post_view', postId)
+        )
+        // Deduplicated share delta (coupled to deterministic `analytics_events` doc)
+        || (
+          resource.data.authorId != request.auth.uid
+          && affectedKeys().hasOnly(['sharesCount', 'updatedAtMs'])
+          && matchesDeterministicEventDelta('sharesCount', 'post_share', postId)
+        )
+        // Comment counter delta (bounded to +/-1; full author verification needs Cloud Functions)
+        || (
+          affectedKeys().hasOnly(['commentsCount', 'updatedAtMs'])
+          && isDeltaOne('commentsCount')
+        )
+      );
+
+      allow delete: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid
+        || isModerator()
+        || (resource.data.communityId != null && isCommunityAdminOrMod(resource.data.communityId))
+      );
     }
 
-    // Comments (posts, challenges, projects, events)
+    // -------------------------------------------------------------------------
+    // Comments
+    // -------------------------------------------------------------------------
+
     match /comments/{commentId} {
       allow read: if true;
+
       allow create: if isSignedIn()
         && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.get('likesCount', 0) == 0
         && isValidText(request.resource.data.text, 1, 2500);
-      allow update: if isSignedIn()
-        && (
+
+      allow update: if isSignedIn() && (
+        (
           resource.data.authorId == request.auth.uid
-          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount'])
-        );
+          && request.resource.data.authorId == resource.data.authorId
+          && fieldUnchanged('likesCount')
+        )
+        || (
+          affectedKeys().hasOnly(['likesCount'])
+          && matchesReactionDelta(commentId, 'comments')
+        )
+      );
+
       allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isModerator());
     }
 
@@ -130,6 +349,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.targetCollection in ['posts', 'projects', 'challenge_submissions', 'comments']
         && reactionId == request.auth.uid + '_' + request.resource.data.targetId;
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow update: if false;
@@ -145,90 +365,168 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // Communities — public readable for shared links; admins/mods manage rules & announcements
+    // -------------------------------------------------------------------------
+    // Communities & Memberships
+    // -------------------------------------------------------------------------
+
     match /communities/{communityId} {
       allow read: if resource.data.isPrivate == false || isSignedIn();
+
       allow create: if isSignedIn()
         && request.resource.data.adminId == request.auth.uid
-        && isValidText(request.resource.data.name, 3, 120);
-      allow update: if isSignedIn()
-        && (
-          resource.data.adminId == request.auth.uid
-          || (resource.data.moderatorIds is list && request.auth.uid in resource.data.moderatorIds)
-          || isModerator()
-          || request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['memberCount', 'postsCount', 'updatedAtMs'])
-        );
+        && isValidText(request.resource.data.name, 3, 120)
+        && request.resource.data.get('memberCount', 1) == 1
+        && request.resource.data.get('postsCount', 0) == 0;
+
+      allow update: if isSignedIn() && (
+        (
+          (
+            resource.data.adminId == request.auth.uid
+            || (resource.data.moderatorIds is list && request.auth.uid in resource.data.moderatorIds)
+            || isModerator()
+          )
+          && fieldUnchanged('memberCount')
+          && fieldUnchanged('postsCount')
+        )
+        || (
+          affectedKeys().hasOnly(['memberCount', 'updatedAtMs'])
+          && request.resource.data.get('memberCount', 0) is int
+          && request.resource.data.get('memberCount', 0) >= 0
+          && matchesDocTransition(
+            /databases/$(database)/documents/community_members/$(communityId + '_' + request.auth.uid),
+            fieldDelta('memberCount')
+          )
+        )
+        || (
+          affectedKeys().hasOnly(['postsCount', 'updatedAtMs'])
+          && isDeltaOne('postsCount')
+        )
+      );
+
       allow delete: if isSignedIn() && (resource.data.adminId == request.auth.uid || isModerator());
     }
 
-    // Community memberships (`community_members/{communityId_userId}`)
     match /community_members/{memberId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
+        && memberId == request.resource.data.communityId + '_' + request.auth.uid
         && (
           request.resource.data.role == 'member'
-          || get(/databases/$(database)/documents/communities/$(request.resource.data.communityId)).data.adminId == request.auth.uid
+          || (
+            request.resource.data.role == 'admin'
+            && getAfter(/databases/$(database)/documents/communities/$(request.resource.data.communityId)).data.adminId == request.auth.uid
+          )
         );
       allow update: if isSignedIn()
         && get(/databases/$(database)/documents/communities/$(resource.data.communityId)).data.adminId == request.auth.uid;
-      allow delete: if isSignedIn()
-        && (
-          resource.data.userId == request.auth.uid
-          || isCommunityAdminOrMod(resource.data.communityId)
-        );
+      allow delete: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || isCommunityAdminOrMod(resource.data.communityId)
+      );
     }
 
-    // Projects & collaborators
+    // -------------------------------------------------------------------------
+    // Projects & Collaborators
+    // -------------------------------------------------------------------------
+
     match /projects/{projectId} {
       allow read: if true;
+
       allow create: if isSignedIn()
         && request.resource.data.creatorId == request.auth.uid
-        && isValidText(request.resource.data.title, 4, 180);
-      allow update: if isSignedIn()
-        && (
-          resource.data.creatorId == request.auth.uid
-          || isModerator()
-          || request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['likesCount', 'commentsCount', 'contributorCount', 'updates', 'updatedAtMs'])
-        );
+        && isValidText(request.resource.data.title, 4, 180)
+        && request.resource.data.get('contributorCount', 1) == 1
+        && request.resource.data.get('likesCount', 0) == 0
+        && request.resource.data.get('commentsCount', 0) == 0;
+
+      allow update: if isSignedIn() && (
+        (
+          (resource.data.creatorId == request.auth.uid || isModerator())
+          && request.resource.data.creatorId == resource.data.creatorId
+          && fieldUnchanged('contributorCount')
+          && fieldUnchanged('likesCount')
+          && fieldUnchanged('commentsCount')
+        )
+        || (
+          affectedKeys().hasOnly(['contributorCount', 'updatedAtMs'])
+          && request.resource.data.get('contributorCount', 0) is int
+          && request.resource.data.get('contributorCount', 0) >= 0
+          && matchesDocTransition(
+            /databases/$(database)/documents/project_members/$(projectId + '_' + request.auth.uid),
+            fieldDelta('contributorCount')
+          )
+        )
+        || (
+          affectedKeys().hasOnly(['likesCount', 'updatedAtMs'])
+          && matchesReactionDelta(projectId, 'projects')
+        )
+        || (
+          affectedKeys().hasOnly(['commentsCount', 'updatedAtMs'])
+          && isDeltaOne('commentsCount')
+        )
+        || (
+          affectedKeys().hasOnly(['updates', 'updatedAtMs'])
+          && exists(/databases/$(database)/documents/project_members/$(projectId + '_' + request.auth.uid))
+        )
+      );
+
       allow delete: if isSignedIn() && (resource.data.creatorId == request.auth.uid || isModerator());
     }
 
     match /project_members/{memberId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow delete: if isSignedIn()
-        && (
-          resource.data.userId == request.auth.uid
-          || get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.creatorId == request.auth.uid
-        );
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && memberId == request.resource.data.projectId + '_' + request.auth.uid;
+      allow delete: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data.creatorId == request.auth.uid
+      );
       allow update: if false;
     }
 
-    // Events & registrations
+    // -------------------------------------------------------------------------
+    // Events & Registrations (enforces capacity limit on increment)
+    // -------------------------------------------------------------------------
+
     match /events/{eventId} {
       allow read: if true;
+
       allow create: if isSignedIn()
         && request.resource.data.organizerId == request.auth.uid
-        && isValidText(request.resource.data.title, 4, 180);
-      allow update: if isSignedIn()
-        && (
-          resource.data.organizerId == request.auth.uid
-          || isModerator()
-          || request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['participantCount', 'updatedAtMs'])
-        );
+        && isValidText(request.resource.data.title, 4, 180)
+        && request.resource.data.get('participantCount', 1) == 1;
+
+      allow update: if isSignedIn() && (
+        (
+          (resource.data.organizerId == request.auth.uid || isModerator())
+          && request.resource.data.organizerId == resource.data.organizerId
+          && fieldUnchanged('participantCount')
+        )
+        || (
+          affectedKeys().hasOnly(['participantCount', 'updatedAtMs'])
+          && request.resource.data.get('participantCount', 0) is int
+          && request.resource.data.get('participantCount', 0) >= 0
+          && (
+            fieldDelta('participantCount') == -1
+            || request.resource.data.participantCount <= resource.data.get('capacity', 100000)
+          )
+          && matchesDocTransition(
+            /databases/$(database)/documents/event_registrations/$(eventId + '_' + request.auth.uid),
+            fieldDelta('participantCount')
+          )
+        )
+      );
+
       allow delete: if isSignedIn() && (resource.data.organizerId == request.auth.uid || isModerator());
     }
 
     match /event_registrations/{regId} {
-      allow read: if isSignedIn()
-        && (
-          resource.data.userId == request.auth.uid
-          || get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.organizerId == request.auth.uid
-        );
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.organizerId == request.auth.uid
+      );
       allow create: if isSignedIn()
         && request.resource.data.userId == request.auth.uid
         && regId == request.resource.data.eventId + '_' + request.auth.uid;
@@ -236,19 +534,41 @@ service cloud.firestore {
       allow update: if false;
     }
 
-    // Creative Challenges, participants & submissions
+    // -------------------------------------------------------------------------
+    // Creative Challenges, Participants & Submissions
+    // -------------------------------------------------------------------------
+
     match /challenges/{challengeId} {
       allow read: if true;
+
       allow create: if isSignedIn()
         && request.resource.data.organizerId == request.auth.uid
-        && isValidText(request.resource.data.title, 4, 180);
-      allow update: if isSignedIn()
-        && (
-          resource.data.organizerId == request.auth.uid
-          || isModerator()
-          || request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['participantsCount', 'submissionsCount', 'updatedAtMs'])
-        );
+        && isValidText(request.resource.data.title, 4, 180)
+        && request.resource.data.get('participantsCount', 1) == 1
+        && request.resource.data.get('submissionsCount', 0) == 0;
+
+      allow update: if isSignedIn() && (
+        (
+          (resource.data.organizerId == request.auth.uid || isModerator())
+          && request.resource.data.organizerId == resource.data.organizerId
+          && fieldUnchanged('participantsCount')
+          && fieldUnchanged('submissionsCount')
+        )
+        || (
+          affectedKeys().hasOnly(['participantsCount', 'updatedAtMs'])
+          && request.resource.data.get('participantsCount', 0) is int
+          && request.resource.data.get('participantsCount', 0) >= 0
+          && matchesDocTransition(
+            /databases/$(database)/documents/challenge_participants/$(challengeId + '_' + request.auth.uid),
+            fieldDelta('participantsCount')
+          )
+        )
+        || (
+          affectedKeys().hasOnly(['submissionsCount', 'updatedAtMs'])
+          && isDeltaOne('submissionsCount')
+        )
+      );
+
       allow delete: if isSignedIn() && (resource.data.organizerId == request.auth.uid || isModerator());
     }
 
@@ -263,67 +583,273 @@ service cloud.firestore {
 
     match /challenge_submissions/{subId} {
       allow read: if true;
-      // Only joined challenge participants may submit entries
+
       allow create: if isSignedIn()
         && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.get('likesCount', 0) == 0
+        && request.resource.data.get('commentsCount', 0) == 0
         && exists(/databases/$(database)/documents/challenge_participants/$(request.resource.data.challengeId + '_' + request.auth.uid));
-      allow update: if isSignedIn()
-        && (
+
+      allow update: if isSignedIn() && (
+        (
           resource.data.authorId == request.auth.uid
-          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount'])
-        );
-      allow delete: if isSignedIn()
-        && (
-          resource.data.authorId == request.auth.uid
-          || get(/databases/$(database)/documents/challenges/$(resource.data.challengeId)).data.organizerId == request.auth.uid
-          || isModerator()
-        );
+          && request.resource.data.authorId == resource.data.authorId
+          && fieldUnchanged('likesCount')
+          && fieldUnchanged('commentsCount')
+        )
+        || (
+          affectedKeys().hasOnly(['likesCount', 'updatedAtMs'])
+          && matchesReactionDelta(subId, 'challenge_submissions')
+        )
+        || (
+          affectedKeys().hasOnly(['commentsCount', 'updatedAtMs'])
+          && isDeltaOne('commentsCount')
+        )
+      );
+
+      allow delete: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid
+        || get(/databases/$(database)/documents/challenges/$(resource.data.challengeId)).data.organizerId == request.auth.uid
+        || isModerator()
+      );
     }
 
-    // Conversations & Messages — STRICT participant-only access + block protection
+    // -------------------------------------------------------------------------
+    // Conversations & Messages — STRICT Deterministic IDs, 1-Message Request,
+    // Mutual-Follow Auto-Accept, Privacy & Block Enforcement
+    // -------------------------------------------------------------------------
+
     match /conversations/{conversationId} {
       allow read: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+
       allow create: if isSignedIn()
+        && request.resource.data.participantIds is list
+        && request.resource.data.participantIds.size() == 2
+        && request.resource.data.participantIds[0] is string
+        && request.resource.data.participantIds[1] is string
+        // Canonical sorted order + deterministic document ID prevents duplicates!
+        && request.resource.data.participantIds[0] < request.resource.data.participantIds[1]
+        && conversationId == request.resource.data.participantIds[0] + '__' + request.resource.data.participantIds[1]
         && request.auth.uid in request.resource.data.participantIds
         && request.resource.data.initiatorId == request.auth.uid
-        && request.resource.data.participantIds.size() == 2
-        && !isBlocked(request.resource.data.participantIds[0], request.auth.uid)
-        && !isBlocked(request.resource.data.participantIds[1], request.auth.uid);
-      allow update: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+        && request.resource.data.status in ['pending', 'accepted']
+        && request.resource.data.get('requestMessageSent', false) == false
+        && !isMutuallyBlocked(request.resource.data.participantIds[0], request.resource.data.participantIds[1])
+        && (
+          // Auto-accept requires MUTUAL follow (no one-way follow bypass!)
+          (
+            request.resource.data.status == 'accepted'
+            && hasMutualFollow(request.auth.uid, otherParticipant(request.resource.data.participantIds))
+          )
+          // Pending request requires recipient's `privacy.allowMessageRequests != false`
+          || (
+            request.resource.data.status == 'pending'
+            && allowsMessageRequests(otherParticipant(request.resource.data.participantIds))
+          )
+        );
+
+      allow update: if isSignedIn()
+        && request.auth.uid in resource.data.participantIds
+        // Immutable identity fields
+        && request.resource.data.participantIds == resource.data.participantIds
+        && request.resource.data.initiatorId == resource.data.initiatorId
+        && (
+          // Case A: Message send metadata update — coupled to a real new message written in same tx!
+          (
+            resource.data.status != 'declined'
+            && !isMutuallyBlocked(request.resource.data.participantIds[0], request.resource.data.participantIds[1])
+            && request.resource.data.status == resource.data.status
+            && request.resource.data.lastMessageSenderId == request.auth.uid
+            && isValidText(request.resource.data.lastMessageText, 1, 140)
+            && request.resource.data.lastMessageAtMs is int
+            && request.resource.data.lastMessageAtMs >= resource.data.get('lastMessageAtMs', 0)
+            && request.resource.data.lastMessageId is string
+            && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId))
+            && getAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId)).data.senderId == request.auth.uid
+            // Unread map: sender can only increment PEER's unread count by +1
+            && onlyOwnMapKeyChanged(request.resource.data.unreadBy, resource.data.unreadBy, otherParticipant(resource.data.participantIds))
+            && request.resource.data.unreadBy[otherParticipant(resource.data.participantIds)] == resource.data.unreadBy.get(otherParticipant(resource.data.participantIds), 0) + 1
+            // ReadAt map: sender can only update OWN readAt timestamp
+            && onlyOwnMapKeyChanged(request.resource.data.readAtBy, resource.data.readAtBy, request.auth.uid)
+            && (
+              (
+                resource.data.status == 'accepted'
+                && affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAtMs', 'lastMessageId', 'unreadBy', 'readAtBy', 'updatedAtMs'])
+              )
+              || (
+                // Pending request: ONLY initiator, ONLY ONCE (transitions requestMessageSent false -> true)
+                resource.data.status == 'pending'
+                && request.auth.uid == resource.data.initiatorId
+                && resource.data.get('requestMessageSent', false) == false
+                && request.resource.data.requestMessageSent == true
+                && request.resource.data.lastMessageId == 'initial_request'
+                && affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAtMs', 'lastMessageId', 'unreadBy', 'readAtBy', 'updatedAtMs', 'requestMessageSent'])
+              )
+            )
+          )
+          // Case B: Marking ONLY own unread count to 0 & own readAt timestamp forward
+          || (
+            request.resource.data.status == resource.data.status
+            && affectedKeys().hasOnly(['unreadBy', 'readAtBy', 'updatedAtMs'])
+            && onlyOwnMapKeyChanged(request.resource.data.unreadBy, resource.data.unreadBy, request.auth.uid)
+            && request.resource.data.unreadBy[request.auth.uid] == 0
+            && onlyOwnMapKeyChanged(request.resource.data.readAtBy, resource.data.readAtBy, request.auth.uid)
+            && request.resource.data.readAtBy[request.auth.uid] is int
+            && request.resource.data.readAtBy[request.auth.uid] >= resource.data.readAtBy.get(request.auth.uid, 0)
+          )
+          // Case C: ONLY intended recipient can accept/decline a PENDING request (accept requires not blocked)
+          || (
+            resource.data.status == 'pending'
+            && request.auth.uid != resource.data.initiatorId
+            && affectedKeys().hasOnly(['status', 'updatedAtMs'])
+            && (
+              request.resource.data.status == 'declined'
+              || (
+                request.resource.data.status == 'accepted'
+                && !isMutuallyBlocked(resource.data.participantIds[0], resource.data.participantIds[1])
+              )
+            )
+          )
+        );
+
       allow delete: if false;
 
       match /messages/{messageId} {
         allow read: if isSignedIn()
           && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
+
         allow create: if isSignedIn()
           && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.conversationId == conversationId
+          && request.resource.data.readBy is list
+          && request.resource.data.readBy.size() == 1
+          && request.resource.data.readBy[0] == request.auth.uid
           && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds
+          && get(/databases/$(database)/documents/conversations/$(conversationId)).data.status != 'declined'
+          && !isMutuallyBlocked(
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds[0],
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds[1]
+          )
+          && (
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'accepted'
+            || (
+              // Pending request: ONLY initiator, ONLY deterministic doc ID `initial_request`, ONLY once
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'pending'
+              && request.auth.uid == get(/databases/$(database)/documents/conversations/$(conversationId)).data.initiatorId
+              && get(/databases/$(database)/documents/conversations/$(conversationId)).data.get('requestMessageSent', false) == false
+              && messageId == 'initial_request'
+            )
+          )
           && (isValidText(request.resource.data.text, 1, 3000) || request.resource.data.imageUrl is string);
+
+        // Append-only read receipt: participant may ONLY add their own UID (cannot erase peer receipts!)
         allow update: if isSignedIn()
           && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']);
+          && affectedKeys().hasOnly(['readBy'])
+          && request.resource.data.readBy is list
+          && request.resource.data.readBy.hasAll(resource.data.readBy)
+          && request.resource.data.readBy.toSet().difference(resource.data.readBy.toSet()).hasOnly([request.auth.uid]);
+
         allow delete: if false;
       }
     }
 
-    // Notifications — recipient-only reads; creation must match sender actorId == auth.uid
+    // -------------------------------------------------------------------------
+    // Notifications — recipient-only reads; actor must match auth.uid
+    // -------------------------------------------------------------------------
+
     match /notifications/{notificationId} {
       allow read, update, delete: if isSignedIn() && resource.data.recipientId == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.actorId == request.auth.uid
-        && request.resource.data.recipientId != request.auth.uid;
+        && request.resource.data.recipientId != request.auth.uid
+        && request.resource.data.read == false;
     }
 
-    // Creator analytics events — write-only by signed-in actors, READ strictly by owner!
+    // -------------------------------------------------------------------------
+    // Creator Analytics Events — Deterministic IDs + Action-Coupled Validation
+    // -------------------------------------------------------------------------
+
     match /analytics_events/{eventId} {
       allow read: if isSignedIn() && resource.data.ownerId == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.actorId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.ownerId is string
+        && request.resource.data.ownerId != request.auth.uid
+        && request.resource.data.targetId is string
+        && isRecentTimestamp(request.resource.data.createdAtMs)
+        && request.resource.data.kind in ['profile_view', 'post_view', 'post_like', 'post_comment', 'post_save', 'post_share', 'follow']
+        && (
+          // Unique profile view: 1 event per (actor, target profile)
+          (
+            request.resource.data.kind == 'profile_view'
+            && eventId == request.auth.uid + '_profile_view_' + request.resource.data.targetId
+            && request.resource.data.ownerId == request.resource.data.targetId
+          )
+          // Unique follow event: bound to follows doc written in same tx
+          || (
+            request.resource.data.kind == 'follow'
+            && eventId == request.auth.uid + '_follow_' + request.resource.data.targetId
+            && request.resource.data.ownerId == request.resource.data.targetId
+            && existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + request.resource.data.targetId))
+          )
+          // Unique post view: bound to actual post owner
+          || (
+            request.resource.data.kind == 'post_view'
+            && eventId == request.auth.uid + '_post_view_' + request.resource.data.targetId
+            && get(/databases/$(database)/documents/posts/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId
+          )
+          // Unique post share: bound to actual post owner
+          || (
+            request.resource.data.kind == 'post_share'
+            && eventId == request.auth.uid + '_post_share_' + request.resource.data.targetId
+            && get(/databases/$(database)/documents/posts/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId
+          )
+          // Post like: bound to deterministic reactions doc + verified target owner
+          || (
+            request.resource.data.kind == 'post_like'
+            && eventId == request.auth.uid + '_post_like_' + request.resource.data.targetId
+            && existsAfter(/databases/$(database)/documents/reactions/$(request.auth.uid + '_' + request.resource.data.targetId))
+            && (
+              (getAfter(/databases/$(database)/documents/reactions/$(request.auth.uid + '_' + request.resource.data.targetId)).data.targetCollection == 'posts'
+                && get(/databases/$(database)/documents/posts/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId)
+              || (getAfter(/databases/$(database)/documents/reactions/$(request.auth.uid + '_' + request.resource.data.targetId)).data.targetCollection == 'projects'
+                && get(/databases/$(database)/documents/projects/$(request.resource.data.targetId)).data.creatorId == request.resource.data.ownerId)
+              || (getAfter(/databases/$(database)/documents/reactions/$(request.auth.uid + '_' + request.resource.data.targetId)).data.targetCollection == 'challenge_submissions'
+                && get(/databases/$(database)/documents/challenge_submissions/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId)
+              || (getAfter(/databases/$(database)/documents/reactions/$(request.auth.uid + '_' + request.resource.data.targetId)).data.targetCollection == 'comments'
+                && get(/databases/$(database)/documents/comments/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId)
+            )
+          )
+          // Post save: bound to deterministic bookmarks doc + actual post owner
+          || (
+            request.resource.data.kind == 'post_save'
+            && eventId == request.auth.uid + '_post_save_' + request.resource.data.targetId
+            && get(/databases/$(database)/documents/posts/$(request.resource.data.targetId)).data.authorId == request.resource.data.ownerId
+            && existsAfter(/databases/$(database)/documents/bookmarks/$(request.auth.uid + '_' + request.resource.data.targetId))
+          )
+          // Comment event: bound to a real comment created by actor
+          || (
+            request.resource.data.kind == 'post_comment'
+            && request.resource.data.sourceDocId is string
+            && eventId == request.auth.uid + '_post_comment_' + request.resource.data.sourceDocId
+            && getAfter(/databases/$(database)/documents/comments/$(request.resource.data.sourceDocId)).data.authorId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/comments/$(request.resource.data.sourceDocId)).data.targetId == request.resource.data.targetId
+          )
+        );
+
       allow update, delete: if false;
     }
 
-    // Safety reports — write-only for users, read/update ONLY by authorized moderators
+    // -------------------------------------------------------------------------
+    // Safety Reports — write-only for users, read/update ONLY by moderators
+    // -------------------------------------------------------------------------
+
     match /reports/{reportId} {
-      allow create: if isSignedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'open';
       allow read, update, delete: if isModerator();
     }
 
@@ -332,6 +858,8 @@ service cloud.firestore {
       allow read: if isSignedIn() && resource.data.blockerId == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.blockerId == request.auth.uid
+        && request.resource.data.blockedUserId is string
+        && request.resource.data.blockedUserId != request.auth.uid
         && blockId == request.auth.uid + '_' + request.resource.data.blockedUserId;
       allow delete: if isSignedIn() && resource.data.blockerId == request.auth.uid;
       allow update: if false;

@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { ArrowLeft, KeyRound, LogOut, Shield, Trash2 } from 'lucide-react';
 import { INDIAN_CITIES, INTEREST_CATEGORIES } from '../../data/constants';
 import { useApp } from '../../store/AppContext';
+import { Modal } from '../common/Modal';
 
 export const SettingsView: React.FC = () => {
   const {
+    firebaseUser,
     currentUser,
     blockedUserIds,
     getCachedUser,
@@ -33,6 +35,12 @@ export const SettingsView: React.FC = () => {
   );
   const [newPass, setNewPass] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const isGoogleAccount = firebaseUser?.providerData[0]?.providerId === 'google.com';
 
   if (!currentUser) return null;
 
@@ -208,21 +216,82 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               className="btn btn-danger"
-              onClick={() =>
-                requestConfirm({
-                  title: 'Delete your account permanently?',
-                  message: 'This deletes your COMMON profile, username reservation, and Firebase login. This cannot be undone.',
-                  confirmLabel: 'Delete account',
-                  danger: true,
-                  onConfirm: deleteAccount,
-                })
-              }
+              onClick={() => {
+                setDeletePassword('');
+                setDeleteError('');
+                setDeleteOpen(true);
+              }}
             >
               <Trash2 size={15} /> Delete account
             </button>
           </div>
         </form>
       </div>
+
+      {deleteOpen && (
+        <Modal title="Confirm account deletion" onClose={() => !deleting && setDeleteOpen(false)}>
+          <form
+            style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setDeleteError('');
+              if (!isGoogleAccount && !deletePassword) {
+                setDeleteError('Please enter your current password to continue.');
+                return;
+              }
+              setDeleting(true);
+              try {
+                await deleteAccount(isGoogleAccount ? undefined : deletePassword);
+                setDeleteOpen(false);
+              } catch (err) {
+                setDeleteError(
+                  (err as Error)?.message || 'Verification failed. Your account was NOT deleted.'
+                );
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            <p className="small" style={{ color: 'var(--ink-soft)', lineHeight: 1.55 }}>
+              For your security, you must re-authenticate before your COMMON profile, username
+              reservation, and login are permanently deleted. If verification fails, zero data is removed.
+            </p>
+            {deleteError && <div role="alert" className="auth-error-banner">{deleteError}</div>}
+            {!isGoogleAccount ? (
+              <div className="field">
+                <label className="field-label" htmlFor="del-pw">Current password</label>
+                <input
+                  id="del-pw"
+                  type="password"
+                  className="input"
+                  autoComplete="current-password"
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter your password"
+                  disabled={deleting}
+                />
+              </div>
+            ) : (
+              <p className="small muted">
+                Clicking below will open a Google re-authentication popup before deleting your account.
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setDeleteOpen(false)}
+                disabled={deleting}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-danger" disabled={deleting}>
+                {deleting ? 'Verifying & deleting…' : 'Verify & delete permanently'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </section>
   );
 };
