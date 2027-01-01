@@ -1,0 +1,56 @@
+rules_version = '2';
+
+// =============================================================================
+// COMMON — Firebase Storage Security Rules
+// Enforce authentication, ownership path matching, MIME allow-lists, and size limits.
+// =============================================================================
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isImage() {
+      return request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
+    }
+
+    function isVideo() {
+      return request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    // Profile avatars: max 5 MB image, owner-write only
+    match /avatars/{userId}/{fileName} {
+      allow read: if true;
+      allow write: if isOwner(userId) && isImage() && request.resource.size <= 5 * 1024 * 1024;
+      allow delete: if isOwner(userId);
+    }
+
+    // Post / challenge / community / project media: max 10 MB image or 40 MB video
+    match /media/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isOwner(userId) && (
+        (isImage() && request.resource.size <= 10 * 1024 * 1024) ||
+        (isVideo() && request.resource.size <= 40 * 1024 * 1024)
+      );
+      allow delete: if isOwner(userId);
+    }
+
+    // Conversation images: auth-only read, owner-write max 10 MB image
+    match /messages/{conversationId}/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isImage() && request.resource.size <= 10 * 1024 * 1024;
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

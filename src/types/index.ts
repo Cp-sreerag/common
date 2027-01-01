@@ -1,35 +1,116 @@
-export type ContentType = 'discussion' | 'experience' | 'project' | 'showcase';
+// =============================================================================
+// COMMON — Production Domain Types (Zero dummy/mock coupling)
+// =============================================================================
 
 export type RoutePath =
   | 'home'
-  | 'discover'
+  | 'explore'
   | 'communities'
   | 'community-detail'
+  | 'messages'
   | 'profile'
   | 'user-profile'
-  | 'create'
+  | 'challenges'
+  | 'challenge-detail'
+  | 'analytics'
   | 'notifications'
-  | 'inbox';
-
-export type CreateType = 'discussion' | 'community' | 'experience' | 'project' | 'showcase';
+  | 'settings'
+  | 'moderation';
 
 export type LanguageCode = 'en' | 'hi' | 'ml' | 'ta' | 'kn' | 'bn' | 'mr' | 'te';
 
-export type AuthModalMode =
-  | 'welcome'
-  | 'login'
-  | 'register'
-  | 'onboarding'
-  | 'forgot'
-  | 'verify'
-  | null;
+export interface PrivacySettings {
+  profileVisibility: 'public' | 'members';
+  allowMessageRequests: boolean;
+  showActivityStatus: boolean;
+}
 
-export interface SafetyReport {
+export interface NotificationPreferences {
+  messages: boolean;
+  commentsAndReplies: boolean;
+  followers: boolean;
+  communityUpdates: boolean;
+  challenges: boolean;
+  events: boolean;
+  projects: boolean;
+}
+
+export interface UserProfile {
+  id: string; // Firebase Auth UID
+  commonId: string; // Unique searchable ID, e.g. "CMN-8K4P2X"
+  name: string;
+  nameLower: string;
+  username: string; // lowercase alphanumeric + underscore, no '@'
+  usernameLower: string;
+  commonIdLower: string;
+  photoURL?: string;
+  avatarColor: string;
+  avatarText: string;
+  location: string; // City
+  country: string; // Default 'India'
+  roleLine: string;
+  bio: string;
+  interests: string[];
+  skills: string[];
+  languages: string[];
+  followerCount: number;
+  followingCount: number;
+  postsCount: number;
+  contributionsCount: number;
+  profileViewsCount: number;
+  isModerator?: boolean;
+  privacy?: PrivacySettings;
+  notifPrefs?: NotificationPreferences;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type PostKind =
+  | 'update'
+  | 'photo'
+  | 'video'
+  | 'project-progress'
+  | 'question'
+  | 'discovery'
+  | 'showcase';
+
+export interface PostMediaItem {
+  url: string;
+  type: 'image' | 'video';
+  alt?: string;
+}
+
+export interface PostItem {
   id: string;
-  targetType: 'user' | 'discussion' | 'showcase' | 'project' | 'event' | 'community';
+  authorId: string;
+  kind: PostKind;
+  title?: string;
+  caption: string;
+  media: PostMediaItem[];
+  topic: string;
+  hashtags: string[];
+  communityId?: string;
+  projectId?: string;
+  challengeId?: string;
+  city?: string;
+  likesCount: number;
+  commentsCount: number;
+  savesCount: number;
+  sharesCount: number;
+  viewsCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CommentItem {
+  id: string;
+  targetType: 'post' | 'discussion' | 'challenge_submission' | 'project' | 'event';
   targetId: string;
-  reason: string;
-  createdAt: string;
+  authorId: string;
+  text: string;
+  parentCommentId?: string;
+  likesCount: number;
+  createdAtMs: number;
 }
 
 export interface CommunityAnnouncement {
@@ -37,92 +118,69 @@ export interface CommunityAnnouncement {
   title: string;
   body: string;
   authorId: string;
-  createdAt: string;
+  createdAtMs: number;
 }
 
-export interface UserProfile {
+export interface CommunityResource {
+  id: string;
+  title: string;
+  kind: 'Guide' | 'Dataset' | 'Template' | 'Reading List' | 'Link';
+  summary: string;
+  url?: string;
+  authorId: string;
+  createdAtMs: number;
+}
+
+export interface Community {
   id: string;
   name: string;
-  username: string;
-  location: string;
-  state: string;
-  avatarColor: string;
-  avatarText: string;
-  roleLine: string;
-  bio: string;
-  interests: string[];
-  skills: string[];
-  expertise: string[];
-  languages: string[];
-  joinedYear: number;
-  contributionsCount: number;
-  achievements: {
-    id: string;
-    title: string;
-    context: string;
-    year: string;
-    accent: 'lime' | 'violet' | 'ink';
-  }[];
-  isNewCreator?: boolean;
-}
-
-export interface ReplyItem {
-  id: string;
-  authorId: string;
-  text: string;
-  createdAt: string;
-  likes: number;
-  linkedProjectId?: string;
-}
-
-export interface Discussion {
-  id: string;
-  type: 'discussion';
-  authorId: string;
-  communityId?: string;
-  category: string;
-  title: string;
-  body: string;
-  image?: string;
-  tags: string[];
-  city: string;
-  createdAt: string;
-  responses: ReplyItem[];
-  likes: number;
-  evolvedProjectId?: string;
-}
-
-export interface Experience {
-  id: string;
-  type: 'experience';
-  title: string;
+  nameLower: string;
+  slug: string;
+  coverImage?: string;
   description: string;
   category: string;
-  coverImage: string;
-  organizerId: string;
-  communityId?: string;
-  format: 'offline' | 'online';
+  adminId: string;
+  moderatorIds: string[];
   city: string;
-  venue: string;
-  dateLabel: string;
-  isoDate: string;
-  timeLabel: string;
-  isFree: boolean;
-  priceInr: number;
-  capacity: number;
-  participantIds: string[];
-  likes: number;
-  highlights: string[];
-  sourceProjectId?: string;
-  postEventDiscussionId?: string;
+  isPrivate: boolean;
+  memberCount: number;
+  postsCount: number;
+  rules: string[];
+  tags: string[];
+  announcements: CommunityAnnouncement[];
+  resources: CommunityResource[];
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
-export type ProjectStatus = 'Recruiting' | 'Active Build' | 'Prototype Ready' | 'Research';
+export interface CommunityMember {
+  id: string; // `${communityId}_${userId}`
+  communityId: string;
+  userId: string;
+  role: 'admin' | 'moderator' | 'member';
+  joinedAtMs: number;
+}
+
+export type ProjectStatus = 'Recruiting' | 'Active Build' | 'Prototype Ready' | 'Research' | 'Completed';
+
+export interface ProjectMilestone {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface ProjectUpdate {
+  id: string;
+  text: string;
+  authorId: string;
+  imageUrl?: string;
+  createdAtMs: number;
+}
 
 export interface Project {
   id: string;
-  type: 'project';
   title: string;
+  titleLower: string;
   problemStatement: string;
   description: string;
   category: string;
@@ -133,136 +191,165 @@ export interface Project {
   status: ProjectStatus;
   openParticipation: boolean;
   targetCollaborators: number;
-  contributorIds: string[];
+  contributorCount: number;
   city: string;
-  createdAt: string;
-  likes: number;
-  milestones: { label: string; done: boolean }[];
-  sourceDiscussionId?: string;
-  updates?: { id: string; text: string; authorId: string; createdAt: string }[];
-  linkedEventIds?: string[];
-  linkedShowcaseIds?: string[];
+  milestones: ProjectMilestone[];
+  updates: ProjectUpdate[];
+  sourcePostId?: string;
+  likesCount: number;
+  commentsCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
-export interface Showcase {
+export interface EventItem {
   id: string;
-  type: 'showcase';
   title: string;
+  titleLower: string;
   description: string;
   category: string;
-  mediaImage: string;
-  mediaType: 'Photography' | 'Prototype' | 'Art' | 'Research' | 'Music' | 'Craft' | 'Video';
-  creatorId: string;
+  coverImage?: string;
+  organizerId: string;
   communityId?: string;
-  sourceProjectId?: string;
-  skills: string[];
-  openForCollaboration: boolean;
+  projectId?: string;
+  format: 'online' | 'offline';
   city: string;
-  createdAt: string;
-  likes: number;
-  comments: ReplyItem[];
+  venue: string;
+  startDateIso: string; // YYYY-MM-DD
+  timeLabel: string;
+  isFree: boolean;
+  priceInr: number;
+  capacity: number;
+  participantCount: number;
+  attendedIds: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
-export type FeedItem = Discussion | Experience | Project | Showcase;
-
-export interface CommunityResource {
+export interface Challenge {
   id: string;
   title: string;
-  kind: 'Guide' | 'Dataset' | 'Template' | 'Reading List' | 'Schematics';
-  summary: string;
-  authorId: string;
-}
-
-export interface Community {
-  id: string;
-  name: string;
-  slug: string;
-  coverImage: string;
+  titleLower: string;
   description: string;
+  coverImage?: string;
   category: string;
-  adminId: string;
-  city: string;
-  isPrivate: boolean;
-  memberIds: string[];
-  followerIds: string[];
+  organizerId: string;
+  communityId?: string;
+  startDateIso: string;
+  endDateIso: string;
   rules: string[];
-  tags: string[];
-  foundedLabel: string;
-  resources: CommunityResource[];
-  highlights: string[];
-  announcements?: CommunityAnnouncement[];
+  requirements: string;
+  submissionFormat: 'Photo' | 'Video' | 'Link / Project' | 'Text & Media' | 'Any';
+  participantsCount: number;
+  submissionsCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
-export type NotificationKind =
-  | 'community'
-  | 'reply'
-  | 'project'
-  | 'event'
-  | 'follower'
-  | 'mention'
-  | 'organizer';
-
-export interface NotificationItem {
+export interface ChallengeSubmission {
   id: string;
-  kind: NotificationKind;
+  challengeId: string;
+  authorId: string;
   title: string;
-  body: string;
-  timeLabel: string;
-  read: boolean;
-  targetRoute: RoutePath;
-  targetId?: string;
-  actorId?: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  senderId: string;
-  text: string;
-  timeLabel: string;
+  caption: string;
+  media: PostMediaItem[];
+  externalLink?: string;
+  progressNote?: string;
+  dayNumber?: number;
+  likesCount: number;
+  commentsCount: number;
+  createdAtMs: number;
 }
 
 export interface Conversation {
   id: string;
-  title: string;
-  contextType: 'project' | 'event' | 'community' | 'direct';
-  contextLabel: string;
   participantIds: string[];
-  unreadCount: number;
-  messages: ChatMessage[];
+  initiatorId: string;
+  status: 'accepted' | 'pending' | 'declined'; // For message requests
+  contextType?: 'direct' | 'project' | 'event' | 'community';
+  contextLabel?: string;
+  lastMessageText: string;
+  lastMessageSenderId?: string;
+  lastMessageAtMs: number;
+  unreadBy: Record<string, number>;
+  readAtBy: Record<string, number>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface MessageItem {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  text: string;
+  imageUrl?: string;
+  createdAtMs: number;
+  readBy: string[];
+}
+
+export type NotificationKind =
+  | 'message'
+  | 'message_request'
+  | 'comment'
+  | 'reply'
+  | 'mention'
+  | 'follow'
+  | 'community'
+  | 'challenge'
+  | 'event'
+  | 'project'
+  | 'like';
+
+export interface NotificationItem {
+  id: string;
+  recipientId: string;
+  actorId: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  read: boolean;
+  targetRoute: RoutePath;
+  targetId?: string;
+  createdAtMs: number;
+}
+
+export type AnalyticsEventKind =
+  | 'profile_view'
+  | 'post_view'
+  | 'post_like'
+  | 'post_comment'
+  | 'post_save'
+  | 'post_share'
+  | 'follow';
+
+export interface AnalyticsEvent {
+  id: string;
+  ownerId: string; // Creator receiving the metric
+  actorId: string; // Viewer/actor (used for genuine unique-view counting)
+  kind: AnalyticsEventKind;
+  targetId: string; // postId or profileId
+  createdAtMs: number;
+}
+
+export interface SafetyReport {
+  id: string;
+  reporterId: string;
+  targetType: 'user' | 'post' | 'comment' | 'message' | 'community' | 'project' | 'event' | 'challenge';
+  targetId: string;
+  targetOwnerId?: string;
+  targetLabel: string;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed' | 'action_taken';
+  createdAtMs: number;
 }
 
 export interface RouteState {
   path: RoutePath;
   id?: string;
-  createType?: CreateType;
 }
 
 export interface ToastItem {
   id: string;
   message: string;
-  tone?: 'default' | 'success' | 'info';
-}
-
-export interface AppState {
-  currentUserId: string;
-  users: UserProfile[];
-  discussions: Discussion[];
-  experiences: Experience[];
-  projects: Project[];
-  showcases: Showcase[];
-  communities: Community[];
-  notifications: NotificationItem[];
-  conversations: Conversation[];
-  likedIds: string[];
-  savedIds: string[];
-  followedDiscussionIds: string[];
-  followedUserIds: string[];
-  selectedCity: string;
-  selectedLanguage: LanguageCode;
-  theme: 'light' | 'dark';
-  lowBandwidthMode: boolean;
-  preferredInterests: string[];
-  blockedUserIds: string[];
-  reports: SafetyReport[];
-  cloudSyncStatus: 'unconfigured' | 'guest' | 'synced';
+  tone?: 'default' | 'success' | 'error';
 }

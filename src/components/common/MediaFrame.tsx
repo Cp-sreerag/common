@@ -10,7 +10,7 @@ interface MediaFrameProps {
 }
 
 export const MediaFrame: React.FC<MediaFrameProps> = ({ src, alt, className, onClick }) => {
-  const { state } = useApp();
+  const { lowBandwidthMode } = useApp();
   const [reveal, setReveal] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -24,7 +24,7 @@ export const MediaFrame: React.FC<MediaFrameProps> = ({ src, alt, className, onC
     );
   }
 
-  if (state.lowBandwidthMode && !reveal) {
+  if (lowBandwidthMode && !reveal) {
     return (
       <div
         className={`low-bw-frame ${className || ''}`}

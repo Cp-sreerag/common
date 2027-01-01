@@ -1,104 +1,192 @@
-import React, { useState } from 'react';
-import { Award, Edit3, Flag, Globe, LogIn, MapPin, MessageSquare, Shield } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Camera,
+  Copy,
+  Flag,
+  Flame,
+  MapPin,
+  MessageSquare,
+  Settings,
+} from 'lucide-react';
+import {
+  fetchPostsPage,
+  getOrCreateDirectConversation,
+  getUserProfile,
+  listCommunities,
+  recordAnalyticsEvent,
+} from '../../services/firestoreService';
+import { uploadMediaFile } from '../../services/storageService';
 import { useApp } from '../../store/AppContext';
+import type { Community, PostItem, UserProfile } from '../../types';
 import { Avatar } from '../common/Avatar';
-import { ExperienceItem } from '../feed/ExperienceItem';
-import { ProjectItem } from '../feed/ProjectItem';
-import { ShowcaseItem } from '../feed/ShowcaseItem';
-import { EditProfileModal } from './EditProfileModal';
+import { PostCard } from '../feed/PostCard';
 
-type ProfileTab = 'overview' | 'projects' | 'events' | 'showcases' | 'saved' | 'safety';
+type ProfTab = 'posts' | 'communities' | 'saved';
 
 export const ProfileView: React.FC<{ userId?: string }> = ({ userId }) => {
   const {
-    state,
     currentUser,
-    isAuthenticated,
-    isFirebaseConfigured,
-    openAuthModal,
+    followingIds,
+    savedIds,
+    joinedCommunityIds,
+    toggleFollow,
+    updateCurrentProfile,
     openReport,
-    getUserById,
     navigate,
-    toggleFollowUser,
-    unblockUser,
-    startConversationWith,
+    showToast,
   } = useApp();
 
-  const [tab, setTab] = useState<ProfileTab>('overview');
-  const [editing, setEditing] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [posts, setPosts] = useState<PostItem[]>([]);
+  const [communities, setCommunities] = useState<Community[]>([]);
+  const [savedPosts, setSavedPosts] = useState<PostItem[]>([]);
+  const [tab, setTab] = useState<ProfTab>('posts');
+  const [loading, setLoading] = useState(true);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
-  // Guest visiting their own Profile route sees a friendly welcome card
-  if (!userId && !isAuthenticated) {
+  const isMe = !userId || userId === currentUser?.id;
+
+  useEffect(() => {
+    const targetId = userId || currentUser?.id;
+    if (!targetId) return;
+    setLoading(true);
+    const loadProfile = isMe
+      ? Promise.resolve(currentUser)
+      : getUserProfile(targetId);
+
+    Promise.all([
+      loadProfile,
+      fetchPostsPage({ authorId: targetId, pageSize: 30 }).then((r) => r.items).catch(() => []),
+      listCommunities(40).catch(() => []),
+    ])
+      .then(([u, p, comms]) => {
+        setProfile(u);
+        setPosts(p);
+        setCommunities(comms);
+        if (u && currentUser && u.id !== currentUser.id) {
+          recordAnalyticsEvent({
+            ownerId: u.id,
+            actorId: currentUser.id,
+            kind: 'profile_view',
+            targetId: u.id,
+          }).catch(() => undefined);
+        }
+      })
+      .finally(() => setLoading(false));
+  }, [userId, currentUser?.id, isMe]);
+
+  useEffect(() => {
+    if (!isMe || tab !== 'saved' || savedIds.length === 0) return;
+    fetchPostsPage({ pageSize: 50 })
+      .then((r) => setSavedPosts(r.items.filter((p) => savedIds.includes(p.id))))
+      .catch(() => setSavedPosts([]));
+  }, [isMe, tab, savedIds]);
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentUser) return;
+    e.target.value = '';
+    setUploadingPhoto(true);
+    try {
+      const url = await uploadMediaFile(`avatars/${currentUser.id}/${Date.now()}.jpg`, file);
+      await updateCurrentProfile({ photoURL: url });
+      setProfile((p) => (p ? { ...p, photoURL: url } : p));
+    } catch (err) {
+      showToast((err as Error)?.message || 'Photo upload failed.', 'error');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  if (loading) return <div className="empty-state">Loading profile…</div>;
+  if (!profile) {
     return (
-      <section className="animate-in">
-        <div className="success-panel" style={{ padding: '48px 28px' }}>
-          <div className="success-badge" style={{ background: 'var(--secondary-soft)' }}>
-            <LogIn size={24} />
-          </div>
-          <h1 style={{ fontSize: 26, fontWeight: 800 }}>Your COMMON identity</h1>
-          <p className="muted" style={{ maxWidth: 460 }}>
-            COMMON profiles showcase your interests, skills, projects, communities, and hosted
-            experiences — not vanity follower counts.
-          </p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-            <button
-              className="btn btn-accent"
-              onClick={() => openAuthModal(isFirebaseConfigured ? 'register' : 'welcome')}
-            >
-              {isFirebaseConfigured ? 'Create account' : 'See auth setup'}
-            </button>
-            <button
-              className="btn btn-outline"
-              onClick={() => openAuthModal(isFirebaseConfigured ? 'login' : 'welcome')}
-            >
-              Sign in
-            </button>
-          </div>
-        </div>
-      </section>
+      <div className="empty-state">
+        <p>Profile not found.</p>
+        <button className="btn btn-sm btn-outline" onClick={() => navigate('explore')}>
+          Explore people
+        </button>
+      </div>
     );
   }
 
-  const profile = userId ? getUserById(userId) : currentUser;
-  const isMe = isAuthenticated && profile.id === currentUser.id;
-  const isFollowing = state.followedUserIds.includes(profile.id);
+  const isFollowing = followingIds.includes(profile.id);
+  const myCommunities = isMe
+    ? communities.filter((c) => joinedCommunityIds.includes(c.id))
+    : communities.filter((c) => c.adminId === profile.id);
 
-  const myCommunities = state.communities.filter((c) => c.memberIds.includes(profile.id));
-  const myProjects = state.projects.filter(
-    (p) => p.creatorId === profile.id || p.contributorIds.includes(profile.id)
-  );
-  const eventsOrganized = state.experiences.filter((e) => e.organizerId === profile.id);
-  const eventsAttended = state.experiences.filter(
-    (e) => e.participantIds.includes(profile.id) && e.organizerId !== profile.id
-  );
-  const myShowcases = state.showcases.filter((s) => s.creatorId === profile.id);
-  const savedItems = [
-    ...state.discussions,
-    ...state.experiences,
-    ...state.projects,
-    ...state.showcases,
-  ].filter((x) => state.savedIds.includes(x.id));
+  const handleMessage = async () => {
+    if (!currentUser || profile.id === currentUser.id) return;
+    try {
+      const conv = await getOrCreateDirectConversation(
+        currentUser,
+        profile.id,
+        isFollowing,
+        'Direct message'
+      );
+      navigate('messages', conv.id);
+    } catch (err) {
+      showToast((err as Error)?.message || 'Could not start message.', 'error');
+    }
+  };
 
   return (
     <section className="animate-in">
       <div className="profile-header-card">
         <div className="profile-identity-row">
           <div className="profile-identity-main">
-            <Avatar user={profile} size={74} />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-                <h1 style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.1 }}>{profile.name}</h1>
-                <span className="small muted">{profile.username}</span>
+            <div style={{ position: 'relative' }}>
+              <Avatar user={profile} size={76} />
+              {isMe && (
+                <label
+                  title="Change profile photo"
+                  style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    right: 0,
+                    width: 26,
+                    height: 26,
+                    borderRadius: '50%',
+                    background: 'var(--ink)',
+                    color: 'var(--bg)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    border: '2px solid var(--surface)',
+                  }}
+                >
+                  <Camera size={12} />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoUpload}
+                    style={{ display: 'none' }}
+                    disabled={uploadingPhoto}
+                  />
+                </label>
+              )}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h1 style={{ fontSize: 25, fontWeight: 800, lineHeight: 1.15 }}>{profile.name}</h1>
+              <div className="small muted" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 3 }}>
+                <span>@{profile.username}</span>
+                <button
+                  className="chip-id"
+                  title="Copy COMMON ID"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(profile.commonId).catch(() => undefined);
+                    showToast(`Copied ${profile.commonId}`);
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+                >
+                  {profile.commonId} <Copy size={10} />
+                </button>
               </div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--ink-soft)' }}>
-                {profile.roleLine}
-              </div>
-              <div className="small muted" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+              <div className="small muted" style={{ marginTop: 4, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <MapPin size={13} /> {profile.location}, {profile.state}
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Globe size={13} /> {profile.languages.join(' · ')}
+                  <MapPin size={13} /> {profile.location}, {profile.country}
                 </span>
               </div>
             </div>
@@ -106,286 +194,136 @@ export const ProfileView: React.FC<{ userId?: string }> = ({ userId }) => {
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {isMe ? (
-              <button className="btn btn-sm btn-outline" onClick={() => setEditing(true)}>
-                <Edit3 size={14} /> Edit profile
-              </button>
+              <>
+                <button className="btn btn-sm btn-outline" onClick={() => navigate('analytics')}>
+                  <BarChart3 size={14} /> Analytics
+                </button>
+                <button className="btn btn-sm btn-outline" onClick={() => navigate('challenges')}>
+                  <Flame size={14} /> Challenges
+                </button>
+                <button className="btn btn-sm btn-primary" onClick={() => navigate('settings')}>
+                  <Settings size={14} /> Settings
+                </button>
+              </>
             ) : (
               <>
-                <button
-                  className="btn btn-sm btn-outline"
-                  onClick={() => {
-                    const id = startConversationWith(profile.id, `Direct · ${profile.roleLine}`);
-                    if (id) navigate('inbox', { id });
-                  }}
-                >
+                <button className="btn btn-sm btn-outline" onClick={handleMessage}>
                   <MessageSquare size={14} /> Message
                 </button>
                 <button
                   className={`btn btn-sm ${isFollowing ? 'btn-outline' : 'btn-primary'}`}
-                  onClick={() => toggleFollowUser(profile.id)}
+                  onClick={() => toggleFollow(profile.id)}
                 >
                   {isFollowing ? 'Following' : 'Follow'}
                 </button>
                 <button
-                  className="btn btn-sm btn-ghost"
+                  className="icon-btn"
                   aria-label="Report or block user"
                   onClick={() =>
                     openReport({
                       targetType: 'user',
                       targetId: profile.id,
-                      label: profile.name,
-                      ownerId: profile.id,
+                      targetOwnerId: profile.id,
+                      targetLabel: profile.name,
                     })
                   }
                 >
-                  <Flag size={14} />
+                  <Flag size={16} />
                 </button>
               </>
             )}
           </div>
         </div>
 
-        <p style={{ fontSize: 14.5, lineHeight: 1.6, color: 'var(--ink-soft)', maxWidth: '68ch' }}>
-          {profile.bio || 'No biography added yet.'}
-        </p>
+        {profile.bio && (
+          <p style={{ fontSize: 14.5, lineHeight: 1.6, color: 'var(--ink-soft)' }}>{profile.bio}</p>
+        )}
 
-        {/* Participation & Contribution metrics */}
+        {profile.interests.length > 0 && (
+          <div className="skills-row">
+            {profile.interests.map((i) => (
+              <span key={i} className="chip">{i}</span>
+            ))}
+          </div>
+        )}
+
         <div className="profile-contrib-strip">
+          <div className="contrib-stat">
+            <strong>{posts.length}</strong>
+            <span>Posts</span>
+          </div>
+          <div className="contrib-stat">
+            <strong>{profile.followerCount}</strong>
+            <span>Followers</span>
+          </div>
+          <div className="contrib-stat">
+            <strong>{profile.followingCount}</strong>
+            <span>Following</span>
+          </div>
           <div className="contrib-stat">
             <strong>{profile.contributionsCount}</strong>
             <span>Contributions</span>
           </div>
-          <div className="contrib-stat">
-            <strong>{myProjects.length}</strong>
-            <span>Projects joined</span>
-          </div>
-          <div className="contrib-stat">
-            <strong>{eventsOrganized.length + eventsAttended.length}</strong>
-            <span>Experiences</span>
-          </div>
-          <div className="contrib-stat">
-            <strong>{myCommunities.length}</strong>
-            <span>Communities</span>
-          </div>
         </div>
       </div>
 
-      <div className="tabs-underline" role="tablist">
-        {(
-          [
-            { k: 'overview', l: 'Overview' },
-            { k: 'projects', l: `Projects (${myProjects.length})` },
-            { k: 'events', l: `Experiences (${eventsOrganized.length + eventsAttended.length})` },
-            { k: 'showcases', l: `Showcases (${myShowcases.length})` },
-            ...(isMe
-              ? [
-                  { k: 'saved' as ProfileTab, l: `Saved (${savedItems.length})` },
-                  { k: 'safety' as ProfileTab, l: 'Safety' },
-                ]
-              : []),
-          ] as { k: ProfileTab; l: string }[]
-        ).map((t) => (
-          <button
-            key={t.k}
-            role="tab"
-            aria-selected={tab === t.k}
-            className={`tab-u ${tab === t.k ? 'tab-u--active' : ''}`}
-            onClick={() => setTab(t.k)}
-          >
-            {t.l}
+      <div className="tabs-underline">
+        <button className={`tab-u ${tab === 'posts' ? 'tab-u--active' : ''}`} onClick={() => setTab('posts')}>
+          Posts ({posts.length})
+        </button>
+        <button className={`tab-u ${tab === 'communities' ? 'tab-u--active' : ''}`} onClick={() => setTab('communities')}>
+          Communities ({myCommunities.length})
+        </button>
+        {isMe && (
+          <button className={`tab-u ${tab === 'saved' ? 'tab-u--active' : ''}`} onClick={() => setTab('saved')}>
+            Saved ({savedIds.length})
           </button>
-        ))}
+        )}
       </div>
 
-      {tab === 'overview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-          <div className="grid-2">
-            <div className="person-card">
-              <h3 style={{ fontSize: 14, fontWeight: 700 }}>Interests</h3>
-              <div className="skills-row">
-                {profile.interests.map((i) => (
-                  <span key={i} className="chip">
-                    {i}
-                  </span>
-                ))}
-              </div>
-            </div>
-            <div className="person-card">
-              <h3 style={{ fontSize: 14, fontWeight: 700 }}>Skills &amp; expertise</h3>
-              <div className="skills-row">
-                {profile.skills.length === 0 ? (
-                  <span className="small muted">None listed yet</span>
-                ) : (
-                  profile.skills.map((s) => (
-                    <span key={s} className="chip chip-violet">
-                      {s}
-                    </span>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-
-          {profile.achievements.length > 0 && (
-            <div>
-              <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>
-                Contribution milestones &amp; achievements
-              </h3>
-              <div className="grid-2">
-                {profile.achievements.map((ach) => (
-                  <div key={ach.id} className="achievement-card">
-                    <div
-                      className="achievement-icon"
-                      style={{
-                        background:
-                          ach.accent === 'lime'
-                            ? 'var(--accent)'
-                            : ach.accent === 'violet'
-                            ? 'var(--secondary-soft)'
-                            : 'var(--ink)',
-                        color: ach.accent === 'ink' ? 'var(--bg)' : 'var(--ink)',
-                      }}
-                    >
-                      <Award size={18} />
-                    </div>
-                    <div>
-                      <div
-                        style={{
-                          fontFamily: 'var(--font-display)',
-                          fontWeight: 700,
-                          fontSize: 14.5,
-                        }}
-                      >
-                        {ach.title}
-                      </div>
-                      <div className="small muted">
-                        {ach.context} · {ach.year}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div>
-            <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>Active communities</h3>
-            <div className="grid-2">
-              {myCommunities.map((c) => (
-                <button
-                  key={c.id}
-                  className="resource-row"
-                  style={{ width: '100%', textAlign: 'left', alignItems: 'center' }}
-                  onClick={() => navigate('community-detail', { id: c.id })}
-                >
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 14.5 }}>{c.name}</div>
-                    <div className="small muted">
-                      {c.category} · {c.memberIds.length} members
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'projects' && (
+      {tab === 'posts' && (
         <div className="feed-list">
-          {myProjects.length === 0 ? (
-            <div className="empty-state">No projects yet.</div>
+          {posts.length === 0 ? (
+            <div className="empty-state">No posts published yet.</div>
           ) : (
-            myProjects.map((p) => <ProjectItem key={p.id} item={p} />)
-          )}
-        </div>
-      )}
-
-      {tab === 'events' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-          <div>
-            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>
-              Organized ({eventsOrganized.length})
-            </h3>
-            <div className="feed-list">
-              {eventsOrganized.length === 0 ? (
-                <p className="small muted">Has not organized an experience yet.</p>
-              ) : (
-                eventsOrganized.map((e) => <ExperienceItem key={e.id} item={e} />)
-              )}
-            </div>
-          </div>
-          <div>
-            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>
-              Registered / attended ({eventsAttended.length})
-            </h3>
-            <div className="feed-list">
-              {eventsAttended.length === 0 ? (
-                <p className="small muted">No attended experiences yet.</p>
-              ) : (
-                eventsAttended.map((e) => <ExperienceItem key={e.id} item={e} />)
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'showcases' && (
-        <div className="feed-list">
-          {myShowcases.length === 0 ? (
-            <div className="empty-state">No showcases published yet.</div>
-          ) : (
-            myShowcases.map((s) => <ShowcaseItem key={s.id} item={s} />)
-          )}
-        </div>
-      )}
-
-      {tab === 'saved' && isMe && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {savedItems.length === 0 ? (
-            <div className="empty-state">Nothing saved yet. Bookmark items from the feed!</div>
-          ) : (
-            savedItems.map((item) => (
-              <div key={item.id} className="resource-row">
-                <div>
-                  <span className="type-label" style={{ marginBottom: 4 }}>
-                    {item.type}
-                  </span>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>{item.title}</div>
-                  <div className="small muted">
-                    {item.category} · {item.city}
-                  </div>
-                </div>
-              </div>
+            posts.map((p) => (
+              <PostCard key={p.id} post={p} onDeleted={(id) => setPosts((prev) => prev.filter((x) => x.id !== id))} />
             ))
           )}
         </div>
       )}
 
-      {tab === 'safety' && isMe && (
-        <div className="creator-form-card">
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 16 }}>
-            <Shield size={16} /> Blocked accounts &amp; safety
-          </h3>
-          {state.blockedUserIds.length === 0 ? (
-            <p className="small muted">You have not blocked anyone.</p>
-          ) : (
-            state.blockedUserIds.map((bid) => {
-              const u = getUserById(bid);
-              return (
-                <div key={bid} className="resource-row" style={{ alignItems: 'center' }}>
-                  <span>{u.name}</span>
-                  <button className="btn btn-sm btn-outline" onClick={() => unblockUser(bid)}>
-                    Unblock
-                  </button>
+      {tab === 'communities' && (
+        myCommunities.length === 0 ? (
+          <div className="empty-state">No communities yet.</div>
+        ) : (
+          <div className="grid-2">
+            {myCommunities.map((c) => (
+              <button
+                key={c.id}
+                className="resource-row"
+                style={{ width: '100%', textAlign: 'left' }}
+                onClick={() => navigate('community-detail', c.id)}
+              >
+                <div>
+                  <strong>{c.name}</strong>
+                  <div className="small muted">{c.category} · {c.memberCount} members</div>
                 </div>
-              );
-            })
-          )}
-        </div>
+              </button>
+            ))}
+          </div>
+        )
       )}
 
-      {editing && <EditProfileModal onClose={() => setEditing(false)} />}
+      {tab === 'saved' && isMe && (
+        savedPosts.length === 0 ? (
+          <div className="empty-state">No saved posts yet.</div>
+        ) : (
+          <div className="feed-list">
+            {savedPosts.map((p) => <PostCard key={p.id} post={p} />)}
+          </div>
+        )
+      )}
     </section>
   );
 };

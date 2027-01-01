@@ -7,24 +7,32 @@ const REASONS = [
   'Spam or misleading promotion',
   'Harassment or disrespectful conduct',
   'Impersonation or stolen creative work',
-  'Unsafe or inappropriate event listing',
+  'Unsafe or inappropriate content',
   'Other community guideline concern',
 ];
 
 export const ReportModal: React.FC = () => {
-  const { reportTarget, openReport, submitReport, blockUser } = useApp();
+  const { reportTarget, openReport, submitReport, blockUser, showToast } = useApp();
   const [reason, setReason] = useState(REASONS[0]);
   const [alsoBlock, setAlsoBlock] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   if (!reportTarget) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    submitReport(reportTarget.targetType, reportTarget.targetId, reason);
-    if (alsoBlock && reportTarget.ownerId) {
-      blockUser(reportTarget.ownerId);
+    setBusy(true);
+    try {
+      await submitReport(reportTarget, reason);
+      if (alsoBlock && reportTarget.targetOwnerId) {
+        await blockUser(reportTarget.targetOwnerId);
+      }
+      openReport(null);
+    } catch {
+      showToast('Could not submit report. Please try again.', 'error');
+    } finally {
+      setBusy(false);
     }
-    openReport(null);
   };
 
   return (
@@ -33,11 +41,11 @@ export const ReportModal: React.FC = () => {
       onClose={() => openReport(null)}
       footer={
         <>
-          <button className="btn btn-outline" onClick={() => openReport(null)}>
+          <button className="btn btn-outline" onClick={() => openReport(null)} disabled={busy}>
             Cancel
           </button>
-          <button className="btn btn-primary" onClick={handleSubmit}>
-            Submit report
+          <button className="btn btn-primary" onClick={handleSubmit} disabled={busy}>
+            {busy ? 'Submitting…' : 'Submit report'}
           </button>
         </>
       }
@@ -56,11 +64,11 @@ export const ReportModal: React.FC = () => {
           }}
         >
           <ShieldAlert size={16} style={{ flexShrink: 0 }} />
-          <span>Reports help keep COMMON welcoming and trustworthy for everyone.</span>
+          <span>Reports are reviewed confidentially by authorized moderators.</span>
         </div>
 
         <div className="field">
-          <span className="field-label">Reporting: {reportTarget.label}</span>
+          <span className="field-label">Reporting: {reportTarget.targetLabel}</span>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
             {REASONS.map((r) => (
               <label
@@ -88,7 +96,7 @@ export const ReportModal: React.FC = () => {
           </div>
         </div>
 
-        {reportTarget.ownerId && (
+        {reportTarget.targetOwnerId && (
           <label
             style={{
               display: 'flex',
@@ -103,7 +111,7 @@ export const ReportModal: React.FC = () => {
               checked={alsoBlock}
               onChange={(e) => setAlsoBlock(e.target.checked)}
             />
-            <span>Also block this person from appearing in my feed and inbox</span>
+            <span>Also block this person from messaging or appearing in my feed</span>
           </label>
         )}
       </form>

@@ -1,16 +1,75 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Globe, Lock, Plus, Users } from 'lucide-react';
+import { INDIAN_CITIES, INTEREST_CATEGORIES } from '../../data/constants';
+import { createCommunity, listCommunities } from '../../services/firestoreService';
 import { useApp } from '../../store/AppContext';
+import type { Community } from '../../types';
 import { MediaFrame } from '../common/MediaFrame';
+import { Modal } from '../common/Modal';
 
 export const CommunitiesView: React.FC = () => {
-  const { state, navigate, toggleJoinCommunity, getUserById } = useApp();
+  const { currentUser, joinedCommunityIds, toggleJoinCommunity, navigate, showToast } = useApp();
+  const [communities, setCommunities] = useState<Community[]>([]);
   const [tab, setTab] = useState<'all' | 'joined'>('all');
+  const [loading, setLoading] = useState(true);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('Technology');
+  const [city, setCity] = useState(currentUser?.location || 'Kochi');
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [rulesText, setRulesText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    listCommunities(50)
+      .then(setCommunities)
+      .catch(() => setCommunities([]))
+      .finally(() => setLoading(false));
+  }, []);
 
   const list =
     tab === 'joined'
-      ? state.communities.filter((c) => c.memberIds.includes(state.currentUserId))
-      : state.communities;
+      ? communities.filter((c) => joinedCommunityIds.includes(c.id))
+      : communities;
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    if (name.trim().length < 3 || description.trim().length < 10) {
+      setError('Enter a community name and a short description.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const created = await createCommunity(currentUser, {
+        name: name.trim(),
+        description: description.trim(),
+        category,
+        city,
+        isPrivate,
+        rules: rulesText
+          .split('\n')
+          .map((r) => r.trim())
+          .filter(Boolean),
+        tags: [category, city],
+      });
+      setCommunities((prev) => [created, ...prev]);
+      setCreateOpen(false);
+      setName('');
+      setDescription('');
+      setRulesText('');
+      showToast('Community created!', 'success');
+      navigate('community-detail', created.id);
+    } catch (err) {
+      setError((err as Error)?.message || 'Could not create community.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <section className="animate-in">
@@ -19,14 +78,10 @@ export const CommunitiesView: React.FC = () => {
           <div>
             <h1 className="page-title">Communities</h1>
             <p className="page-subtitle">
-              Interest-led ecosystems built around persistent knowledge, shared projects, and
-              real-world gatherings — not noisy group chats.
+              Real interest-based spaces with posts, projects, challenges, events, and guidelines.
             </p>
           </div>
-          <button
-            className="btn btn-accent"
-            onClick={() => navigate('create', { createType: 'community' })}
-          >
+          <button className="btn btn-accent" onClick={() => setCreateOpen(true)}>
             <Plus size={16} /> Create community
           </button>
         </div>
@@ -37,94 +92,132 @@ export const CommunitiesView: React.FC = () => {
           className={`filter-tab ${tab === 'all' ? 'filter-tab--active' : ''}`}
           onClick={() => setTab('all')}
         >
-          All communities ({state.communities.length})
+          All ({communities.length})
         </button>
         <button
           className={`filter-tab ${tab === 'joined' ? 'filter-tab--active' : ''}`}
           onClick={() => setTab('joined')}
         >
-          My communities (
-          {state.communities.filter((c) => c.memberIds.includes(state.currentUserId)).length})
+          Joined ({communities.filter((c) => joinedCommunityIds.includes(c.id)).length})
         </button>
       </div>
 
-      {list.length === 0 ? (
+      {loading ? (
+        <div className="empty-state">Loading communities…</div>
+      ) : list.length === 0 ? (
         <div className="empty-state">
-          <p style={{ color: 'var(--ink)', fontWeight: 600 }}>You haven’t joined a community yet.</p>
-          <button className="btn btn-sm btn-primary" onClick={() => setTab('all')}>
-            Explore all communities
+          <Users size={22} />
+          <p style={{ fontWeight: 700, color: 'var(--ink)' }}>
+            Explore communities that match your interests.
+          </p>
+          <p className="small">
+            {tab === 'joined'
+              ? 'You have not joined a community yet.'
+              : 'No communities exist yet — create the very first one.'}
+          </p>
+          <button className="btn btn-sm btn-accent" onClick={() => setCreateOpen(true)}>
+            <Plus size={14} /> Create community
           </button>
         </div>
       ) : (
         <div className="grid-2">
-          {list.map((comm) => {
-            const joined = comm.memberIds.includes(state.currentUserId);
-            const admin = getUserById(comm.adminId);
-            const eventCount = state.experiences.filter((e) => e.communityId === comm.id).length;
-            const projCount = state.projects.filter((p) => p.communityId === comm.id).length;
-            const discCount = state.discussions.filter((d) => d.communityId === comm.id).length;
-
+          {list.map((c) => {
+            const joined = joinedCommunityIds.includes(c.id);
             return (
-              <article key={comm.id} className="community-card">
-                <MediaFrame
-                  src={comm.coverImage}
-                  alt={comm.name}
-                  className="community-card-cover"
-                  onClick={() => navigate('community-detail', { id: comm.id })}
-                />
+              <article key={c.id} className="community-card">
+                {c.coverImage && (
+                  <MediaFrame
+                    src={c.coverImage}
+                    alt={c.name}
+                    className="community-card-cover"
+                    onClick={() => navigate('community-detail', c.id)}
+                  />
+                )}
                 <div className="community-card-body">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span className="chip">{comm.category}</span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="chip">{c.category}</span>
                     <span className="chip chip-outline">
-                      {comm.isPrivate ? <Lock size={11} /> : <Globe size={11} />}
-                      {comm.isPrivate ? 'Private' : 'Public'}
+                      {c.isPrivate ? <Lock size={11} /> : <Globe size={11} />}
+                      {c.isPrivate ? 'Private' : 'Public'}
                     </span>
-                    <span className="small muted">{comm.city}</span>
+                    <span className="small muted">{c.city}</span>
                   </div>
-
                   <button
                     className="project-title"
-                    style={{ fontSize: 18.5 }}
-                    onClick={() => navigate('community-detail', { id: comm.id })}
+                    style={{ fontSize: 18 }}
+                    onClick={() => navigate('community-detail', c.id)}
                   >
-                    {comm.name}
+                    {c.name}
                   </button>
-
-                  <p className="small" style={{ color: 'var(--ink-soft)', lineHeight: 1.55 }}>
-                    {comm.description}
-                  </p>
-
-                  <div className="skills-row" style={{ marginTop: 2 }}>
-                    <span className="chip chip-outline">{discCount} discussions</span>
-                    <span className="chip chip-outline">{projCount} projects</span>
-                    <span className="chip chip-outline">{eventCount} events</span>
-                  </div>
-
+                  <p className="small muted" style={{ lineHeight: 1.5 }}>{c.description}</p>
                   <div className="community-card-footer">
                     <span className="small muted">
-                      <Users size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
-                      {comm.memberIds.length} members · Steward: {admin.name.split(' ')[0]}
+                      {c.memberCount} members · {c.postsCount} posts
                     </span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => navigate('community-detail', { id: comm.id })}
-                      >
-                        Open
-                      </button>
-                      <button
-                        className={`btn btn-sm ${joined ? 'btn-outline' : 'btn-primary'}`}
-                        onClick={() => toggleJoinCommunity(comm.id)}
-                      >
-                        {joined ? 'Joined' : 'Join'}
-                      </button>
-                    </div>
+                    <button
+                      className={`btn btn-sm ${joined ? 'btn-outline' : 'btn-primary'}`}
+                      onClick={() => toggleJoinCommunity(c.id)}
+                    >
+                      {joined ? 'Joined' : 'Join'}
+                    </button>
                   </div>
                 </div>
               </article>
             );
           })}
         </div>
+      )}
+
+      {createOpen && (
+        <Modal
+          title="Create a community"
+          onClose={() => setCreateOpen(false)}
+          footer={
+            <>
+              <button className="btn btn-outline" onClick={() => setCreateOpen(false)}>Cancel</button>
+              <button className="btn btn-accent" onClick={handleCreate} disabled={busy}>
+                {busy ? 'Creating…' : 'Create community'}
+              </button>
+            </>
+          }
+        >
+          <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="field">
+              <label className="field-label" htmlFor="cm-name">Community name</label>
+              <input id="cm-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g., Kerala Makers & Electronics" />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="cm-desc">Description</label>
+              <textarea id="cm-desc" className="textarea" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What brings members together here?" />
+            </div>
+            <div className="form-row-2">
+              <div className="field">
+                <label className="field-label" htmlFor="cm-cat">Category</label>
+                <select id="cm-cat" className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+                  {INTEREST_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="cm-city">City</label>
+                <select id="cm-city" className="select" value={city} onChange={(e) => setCity(e.target.value)}>
+                  {INDIAN_CITIES.filter((c) => c !== 'All India').map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <span className="field-label">Visibility</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className={`btn btn-sm ${!isPrivate ? 'btn-primary' : 'btn-outline'}`} onClick={() => setIsPrivate(false)}>Public</button>
+                <button type="button" className={`btn btn-sm ${isPrivate ? 'btn-primary' : 'btn-outline'}`} onClick={() => setIsPrivate(true)}>Private</button>
+              </div>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="cm-rules">Guidelines (one per line)</label>
+              <textarea id="cm-rules" className="textarea" value={rulesText} onChange={(e) => setRulesText(e.target.value)} placeholder="Be welcoming to beginners&#10;Share credit and sources" />
+            </div>
+            {error && <div className="field-error">{error}</div>}
+          </form>
+        </Modal>
       )}
     </section>
   );

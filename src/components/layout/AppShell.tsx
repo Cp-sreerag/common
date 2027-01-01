@@ -1,88 +1,61 @@
 import React from 'react';
 import { WifiOff } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
-import { AuthModal } from '../auth/AuthModal';
+import { ConfirmModal } from '../common/ConfirmModal';
 import { ReportModal } from '../common/ReportModal';
 import { ShareModal } from '../common/ShareModal';
-import { UpiSheet } from '../common/UpiSheet';
-import { ContentDetailModal } from '../feed/ContentDetailModal';
 import { MobileNav } from './MobileNav';
-import { RightPanel } from './RightPanel';
 import { Sidebar } from './Sidebar';
 import { ToastHost } from './ToastHost';
 import { TopBar } from './TopBar';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { route, isOnline, firebaseUser, openAuthModal } = useApp();
-  const wide =
-    route.path === 'discover' ||
-    route.path === 'communities' ||
-    route.path === 'community-detail' ||
-    route.path === 'create' ||
-    route.path === 'inbox';
+  const {
+    isOnline,
+    firebaseUser,
+    resendVerification,
+    refreshFirebaseUser,
+    confirmOptions,
+    closeConfirm,
+    route,
+  } = useApp();
+
+  const isWide = route.path === 'messages' || route.path === 'analytics' || route.path === 'explore';
 
   return (
     <div className="app-shell">
       <TopBar />
 
       {!isOnline && (
-        <div
-          role="status"
-          style={{
-            background: 'var(--warning-bg)',
-            color: 'var(--warning)',
-            padding: '8px 16px',
-            fontSize: 12.5,
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
+        <div role="status" className="status-banner status-banner--warning">
           <WifiOff size={14} />
-          <span>You’re offline — browsing cached public content. Changes sync once reconnected.</span>
+          <span>You are offline. Changes require an internet connection to sync.</span>
         </div>
       )}
 
       {firebaseUser && !firebaseUser.emailVerified && (
-        <div
-          style={{
-            background: 'var(--secondary-soft)',
-            color: 'var(--ink)',
-            padding: '8px 16px',
-            fontSize: 12.5,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            flexWrap: 'wrap',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
-          <span>Please verify your email ({firebaseUser.email}) to unlock full publishing.</span>
-          <button
-            className="btn btn-sm btn-outline"
-            style={{ height: 26, fontSize: 11.5 }}
-            onClick={() => openAuthModal('verify')}
-          >
-            Verify now
-          </button>
+        <div className="status-banner status-banner--info">
+          <span>Please verify {firebaseUser.email} to secure your account.</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button className="btn btn-sm btn-outline" onClick={() => refreshFirebaseUser()}>
+              I verified
+            </button>
+            <button className="btn btn-sm btn-ghost" onClick={() => resendVerification()}>
+              Resend
+            </button>
+          </div>
         </div>
       )}
 
-      <div className={`workspace ${wide ? 'workspace--wide' : ''}`}>
+      <div className={`workspace ${isWide ? 'workspace--wide' : 'workspace--clean'}`}>
         <Sidebar />
         <main className="main-col">{children}</main>
-        {!wide && <RightPanel />}
       </div>
+
       <MobileNav />
-      <ContentDetailModal />
       <ShareModal />
       <ReportModal />
-      <UpiSheet />
-      <AuthModal />
+      <ConfirmModal options={confirmOptions} onClose={closeConfirm} />
       <ToastHost />
     </div>
   );

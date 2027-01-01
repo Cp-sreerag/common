@@ -1,16 +1,21 @@
 # COMMON — Discover. Connect. Create. Experience.
 
-An India-first social and collaboration platform built around shared interests, knowledge exchange, communities, collaborative projects, real-world experiences, and contribution-based identity.
+Production-ready community social platform built with **React 18, Vite 6, TypeScript, Firebase (Auth, Cloud Firestore, Storage), and Capacitor Android (`in.common.app`)**.
 
-## Architecture
+## Core Features
 
-- **Frontend**: React 18 + Vite 6 + TypeScript + modular editorial CSS token system (`tokens.css`, `base.css`, `layout.css`, `components.css`).
-- **Authentication & Backend**: Real **Firebase Authentication** (Email/Password, two-stage onboarding, email verification, password reset, optional Google Sign-In) + **Cloud Firestore** repository with cursor pagination and strict `firestore.rules`.
-- **Guest Browsing**: Public communities, discussions, projects, events, and showcases are browsable without signing in. Protected actions (publish, comment, join, RSVP, save, follow, message, report/block) open a friendly sign-in modal.
-- **Mobile & Android App**: Responsive mobile-first shell (`360×800`, `390×844`, `412×915`), safe-area insets, hardware back button, network status listener, and **Capacitor Android** project (`in.common.app`).
-- **Independent Hosting**: Ready for **Firebase Hosting**, **GCP Cloud Run** (`deploy/Dockerfile`, `deploy/nginx.conf`), or **GitHub Pages** (`base: './'` + hash routing + `.github/workflows/deploy.yml`).
+- **Real Authentication & Account Management**: Email/Password sign-up (with unique username reservation + auto-generated searchable `COMMON ID` e.g. `CMN-8K4P2X`, confirm password, password requirements, email verification), Google Sign-In on web, Forgot Password, Change Password, Logout confirmation, and Account Deletion.
+- **Simplified 5-Destination Navigation**: **Home**, **Explore**, **Communities**, **Messages**, and **Profile** (plus Challenges, Creator Analytics, Notifications, Settings, and Moderator queue).
+- **Zero Dummy Content**: Production loads **strictly real Firestore data** with honest, helpful empty states.
+- **Global User Search (Explore)**: Indexed prefix search across **Full Name**, **Username**, and **Unique COMMON ID** (never downloads the entire `users` collection or exposes emails).
+- **Dedicated Real-Time Messaging**: Separate **Chats** and **Message Requests** (Accept/Decline), text & compressed image sharing, read status, unread badges, pagination, Block & Report.
+- **Creative Activity Feed**: Multi-photo/video/progress/question/discovery posts linked to topics, hashtags, communities, projects, and challenges. Transparent chronological & interest-based ranking.
+- **Creative Challenges**: Create challenges, join/leave, submit work with media/links/progress notes, like & comment.
+- **Creator Analytics**: Genuine `analytics_events` aggregation over 7 / 30 / 90 days distinguishing **unique vs total views**, likes, comments, saves, shares, follows, and organizer totals.
+- **Communities, Projects & Events**: Create/join/leave, announcements, guidelines, admin/moderator roles, collaborative projects with updates, and event RSVPs with capacity limits.
+- **Safety & Moderation**: Report posts/comments/messages/users/communities, block users, and restricted moderator queue (`admins/{uid}`).
 
-## Quick Start (Local)
+## Local Setup
 
 ```bash
 npm install
@@ -18,33 +23,23 @@ cp .env.example .env.local   # Add your Firebase Web App config
 npm run dev
 ```
 
-Build for production:
+Build for production & sync Android:
 
 ```bash
 npm run build
-npm run preview
+npx cap sync android
 ```
 
-> **Note**: If `.env.local` is not configured, guest browsing works immediately and the authentication modal clearly displays setup instructions — no simulated login is used.
+## Required Firebase Console Setup (After Pushing Rules)
 
-## Documentation
+1. **Publish `firestore.rules`** in Firebase Console → Firestore Database → **Rules**.
+2. **Deploy `firestore.indexes.json`** (or click the index creation links Firestore prints in console on first filtered query).
+3. **Optional Media Uploads**: Enable **Firebase Storage** and publish **`storage.rules`** to allow photo/video uploads (requires Blaze plan on newer Firebase projects). Without Storage enabled, text posts and external `https://` image links still work cleanly.
+4. **Moderator Access**: To grant yourself access to the **Moderation** queue, add a document `admins/<your_firebase_uid>` in Firestore Console.
 
-- [Firestore Schema & Security Rules](docs/FIRESTORE_SCHEMA.md)
-- [Android APK Build & Signing Guide](docs/ANDROID_BUILD.md)
-- [Independent GCP & Firebase Deployment Guide](docs/GCP_FIREBASE_DEPLOY.md)
-- Security Rules: `firestore.rules` · Composite Indexes: `firestore.indexes.json`
-- Environment Example: `.env.example`
+## Honest Remaining External Setup / Testing Notes
 
-## Security Practices
-
-- Never commit `.env`, `.env.local`, service-account JSONs, `google-services.json`, `*.jks`, `*.keystore`, or `keystore.properties` (all covered by `.gitignore`).
-- Public `users` docs never store passwords, private tokens, or email addresses.
-- Default-deny Firestore rules protect private communities, bookmarks, notifications, conversations, messages, blocks, and safety reports.
-
-## Current Limitations
-
-- **Live Backend Pending Project Keys**: Firebase Auth & Firestore SDKs are wired in code, awaiting a dedicated COMMON Firebase project ID and `.env.local` values.
-- **APK Compilation Pending Local Android SDK**: Capacitor Android project is scaffolded; compiling the `.apk` requires installing Android Studio / JDK 17+ / Android SDK (`ANDROID_HOME`).
-- **Payments**: Paid experience registration still uses a clearly labeled **simulated UPI preview sheet** until an RBI-compliant payment gateway (e.g., Razorpay/Cashfree) is integrated server-side.
-- **Media Uploads**: Creation flows use curated local imagery until Cloud Storage upload + CDN resizing are connected.
-- **Full Localization**: Language selector currently translates navigation and core taglines across 8 Indian languages; full screen-level i18n message catalogs remain a next-stage milestone.
+- **Firebase Emulator / Rules Unit Tests**: Java JDK is not installed on this local host, so rules were carefully audited manually rather than executed inside the local Firebase Emulator.
+- **Two-Account End-to-End Testing**: Automated headless QA cannot receive real email-verification inbox clicks. Verify end-to-end messaging, follows, challenges, and analytics with two real accounts on **`https://cp-sreerag.github.io/common/`** and the installed Android APK.
+- **Native Android Google Sign-In**: Disabled inside Capacitor WebView to avoid OAuth `missing initial state` errors; Email & Password works natively. Adding native Google Sign-In requires Credential Manager / SHA-1 fingerprint setup in Firebase Console.
+- **Push Notifications (FCM)**: In-app real-time notifications are active; background OS push notifications require Cloud Functions + FCM setup.

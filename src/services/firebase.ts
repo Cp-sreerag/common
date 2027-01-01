@@ -7,6 +7,7 @@ import {
   type Auth,
 } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
@@ -17,11 +18,6 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
 };
 
-/**
- * True only when all required public Firebase Web App configuration variables
- * are supplied via environment variables (.env.local / build-time env).
- * Never hardcode project credentials or fall back to fake authentication.
- */
 export const isFirebaseConfigured: boolean = Boolean(
   firebaseConfig.apiKey &&
     firebaseConfig.authDomain &&
@@ -33,20 +29,19 @@ export const isFirebaseConfigured: boolean = Boolean(
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+let storage: FirebaseStorage | null = null;
 let googleProvider: GoogleAuthProvider | null = null;
 
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
-  // Persist authentication across reloads on both web and Capacitor Android WebView
-  setPersistence(auth, browserLocalPersistence).catch(() => {
-    // Fallback silently to SDK default persistence if storage is restricted
-  });
+  setPersistence(auth, browserLocalPersistence).catch(() => undefined);
   db = getFirestore(app);
+  storage = getStorage(app);
   googleProvider = new GoogleAuthProvider();
 }
 
-export { app, auth, db, googleProvider };
+export { app, auth, db, storage, googleProvider };
 
 export function mapAuthError(codeOrMessage: string): string {
   const code = codeOrMessage || '';
@@ -57,10 +52,17 @@ export function mapAuthError(codeOrMessage: string): string {
     return 'Please enter a valid email address.';
   }
   if (code.includes('auth/weak-password')) {
-    return 'Password should be at least 6 characters (use letters, numbers, or symbols).';
+    return 'Password must be at least 8 characters with letters and a number.';
   }
-  if (code.includes('auth/invalid-credential') || code.includes('auth/wrong-password') || code.includes('auth/user-not-found')) {
-    return 'Incorrect email or password. Please try again or reset your password.';
+  if (
+    code.includes('auth/invalid-credential') ||
+    code.includes('auth/wrong-password') ||
+    code.includes('auth/user-not-found')
+  ) {
+    return 'Incorrect email or password. Please check and try again.';
+  }
+  if (code.includes('auth/requires-recent-login')) {
+    return 'For security, please sign out and sign back in before completing this action.';
   }
   if (code.includes('auth/too-many-requests')) {
     return 'Too many attempts. Please wait a few minutes and try again.';
@@ -72,7 +74,27 @@ export function mapAuthError(codeOrMessage: string): string {
     return 'Google sign-in window was closed before completing.';
   }
   if (code.includes('auth/operation-not-allowed')) {
-    return 'This sign-in method is not enabled in Firebase Authentication yet.';
+    return 'This sign-in method is not enabled in Firebase Authentication.';
   }
-  return 'Could not complete authentication. Please verify your details and try again.';
+  if (code.includes('missing-initial-state')) {
+    return 'Browser storage blocked OAuth redirect. Please sign in with email & password.';
+  }
+  return 'Could not complete the request. Please check your details and try again.';
+}
+
+export function mapFirestoreError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'permission-denied') {
+    return 'You do not have permission for this action.';
+  }
+  if (code === 'unavailable') {
+    return 'Service is temporarily unreachable. Please check your connection.';
+  }
+  if (code === 'failed-precondition') {
+    return 'A database index is still building. Please retry shortly.';
+  }
+  if (code === 'already-exists') {
+    return 'That record already exists.';
+  }
+  return (err as Error)?.message || 'Something went wrong while saving your data.';
 }
